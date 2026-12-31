@@ -149,6 +149,11 @@
           <input id="fileInput" class="sr-only" type="file" multiple tabindex="-1">
         </div>
         <p class="hint upload-hint">照片、PDF、录音等会保存到仓库的 <code>附件/</code>，链接会自动插入上面的输入框；受 GitHub 限制，单个文件最大 75MB。</p>
+        <div class="upload-row record-row">
+          <button id="recordBtn" class="btn secondary" type="button">开始录音</button>
+          <span id="recordTimer" class="record-timer" aria-live="polite"></span>
+        </div>
+        <p class="hint">点“开始录音”直接用麦克风录语音；停止后自动保存到 <code>附件/</code> 并插入音频链接。</p>
         <div class="upload-row">
           <button id="summaryBtn" class="btn secondary" type="button">AI 整理今天</button>
         </div>

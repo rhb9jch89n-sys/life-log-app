@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'life-log-shell-v6';
+const CACHE_NAME = 'life-log-shell-v7';
 const ASSETS = [
   './',
   './index.html',

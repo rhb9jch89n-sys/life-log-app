@@ -58,6 +58,8 @@ const els = {
   uploadBtn: document.getElementById('uploadBtn'),
   fileInput: document.getElementById('fileInput'),
   summaryBtn: document.getElementById('summaryBtn'),
+  recordBtn: document.getElementById('recordBtn'),
+  recordTimer: document.getElementById('recordTimer'),
   statusBar: document.getElementById('statusBar'),
   lastSaved: document.getElementById('lastSaved'),
   dateLabel: document.getElementById('dateLabel'),
@@ -80,6 +82,14 @@ let isSubmitting = false;
 let isVerifying = false;
 let isUploading = false;
 let isRequestingSummary = false;
+let isRecording = false;
+let isProcessingRecording = false;
+let mediaRecorder = null;
+let mediaStream = null;
+let recordedChunks = [];
+let recordedBytes = 0;
+let recordTimerInterval = null;
+let recordStartedAt = 0;
 let toastTimer = null;
 let recoveryCodeValue = '';
 
@@ -254,7 +264,7 @@ function updateCountdown() {
 
 function scheduleAutoSave() {
   clearAutoTimers();
-  if (isComposing || isSubmitting || isVerifying || isUploading) return;
+  if (isComposing || isSubmitting || isVerifying || isUploading || isRecording || isProcessingRecording) return;
   if (!session) {
     refreshView();
     return;
@@ -281,7 +291,7 @@ function scheduleAutoSave() {
 
 async function submitNote(reason) {
   clearAutoTimers();
-  if (isSubmitting || isVerifying || isUploading) return;
+  if (isSubmitting || isVerifying || isUploading || isRecording || isProcessingRecording) return;
   if (!session) {
     refreshView();
     setStatus('请先登录或注册账号', 'warn');
@@ -1083,6 +1093,169 @@ async function triggerAiSummary() {
     els.summaryBtn.textContent = 'AI 整理今天';
   }
 }
+
+function pickAudioMimeType() {
+  if (!window.MediaRecorder) return '';
+  const candidates = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+  for (const type of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(type)) return type;
+    } catch (error) { /* try next */ }
+  }
+  return '';
+}
+
+function recordExtensionForMime(mime) {
+  const value = String(mime || '').toLowerCase();
+  if (value.includes('mp4')) return 'm4a';
+  if (value.includes('ogg')) return 'ogg';
+  if (value.includes('mpeg')) return 'mp3';
+  return 'webm';
+}
+
+function formatRecordDuration(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(secs).padStart(2, '0');
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function stopMediaTracks() {
+  if (recordTimerInterval) {
+    clearInterval(recordTimerInterval);
+    recordTimerInterval = null;
+  }
+  if (mediaStream) {
+    try { mediaStream.getTracks().forEach((track) => track.stop()); } catch (error) { /* ignore */ }
+    mediaStream = null;
+  }
+}
+
+function setRecordingUI(recording) {
+  els.recordBtn.textContent = recording ? '停止录音' : '开始录音';
+  const row = els.recordBtn.closest('.record-row');
+  if (row) row.classList.toggle('recording', recording);
+  if (!recording) els.recordTimer.textContent = '';
+}
+
+function updateRecordTimer() {
+  if (!isRecording) return;
+  els.recordTimer.textContent = formatRecordDuration((Date.now() - recordStartedAt) / 1000);
+}
+
+async function startRecording() {
+  if (isRecording || isProcessingRecording) return;
+  if (!session) {
+    refreshView();
+    showToast('请先登录或注册账号', 'warn');
+    return;
+  }
+  if (!token) {
+    openSetup(true);
+    showToast('请先设置 GitHub Token', 'warn');
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+    showToast('当前浏览器不支持录音，请使用最新版 Safari 或 Chrome', 'error');
+    return;
+  }
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    showToast('无法使用麦克风，请在浏览器设置里允许麦克风权限', 'error');
+    setStatus('无法使用麦克风，请允许麦克风权限后重试', 'error');
+    return;
+  }
+
+  const mimeType = pickAudioMimeType();
+  const options = { audioBitsPerSecond: 64000 };
+  if (mimeType) options.mimeType = mimeType;
+  try {
+    mediaRecorder = new MediaRecorder(mediaStream, options);
+  } catch (error) {
+    try {
+      mediaRecorder = new MediaRecorder(mediaStream);
+    } catch (fallbackError) {
+      stopMediaTracks();
+      showToast('当前浏览器不支持录音', 'error');
+      return;
+    }
+  }
+
+  clearAutoTimers();
+  recordedChunks = [];
+  recordedBytes = 0;
+  mediaRecorder.ondataavailable = (event) => {
+    if (event.data && event.data.size) {
+      recordedChunks.push(event.data);
+      recordedBytes += event.data.size;
+      if (recordedBytes > 70 * 1024 * 1024) {
+        showToast('录音超过 70MB，已自动停止', 'warn');
+        stopRecording();
+      }
+    }
+  };
+  mediaRecorder.onstop = () => { finalizeRecording(); };
+  mediaRecorder.onerror = () => {
+    stopMediaTracks();
+    isRecording = false;
+    setRecordingUI(false);
+    showToast('录音出错，请重试', 'error');
+  };
+
+  isRecording = true;
+  recordStartedAt = Date.now();
+  setRecordingUI(true);
+  updateRecordTimer();
+  recordTimerInterval = setInterval(updateRecordTimer, 500);
+  mediaRecorder.start();
+  setStatus('正在录音…', 'pending');
+}
+
+function stopRecording() {
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    setStatus('正在结束录音…', 'pending');
+    try { mediaRecorder.stop(); } catch (error) { /* ignore */ }
+  }
+}
+
+async function finalizeRecording() {
+  stopMediaTracks();
+  isRecording = false;
+  setRecordingUI(false);
+  const mime = (mediaRecorder && mediaRecorder.mimeType) || '';
+  const blob = new Blob(recordedChunks, { type: mime || 'audio/webm' });
+  recordedChunks = [];
+  recordedBytes = 0;
+  mediaRecorder = null;
+  if (!blob.size) {
+    setStatus('没有录到声音', 'warn');
+    return;
+  }
+  isProcessingRecording = true;
+  els.recordBtn.disabled = true;
+  els.recordBtn.textContent = '上传录音中…';
+  setStatus('正在上传录音…', 'pending');
+  try {
+    const ext = recordExtensionForMime(blob.type);
+    const file = new File([blob], `录音.${ext}`, { type: blob.type || 'audio/webm' });
+    await handleFiles([file]);
+  } catch (error) {
+    showToast('录音上传失败，请重试', 'error');
+  } finally {
+    isProcessingRecording = false;
+    els.recordBtn.disabled = false;
+    els.recordBtn.textContent = '开始录音';
+  }
+}
+
+els.recordBtn.addEventListener('click', () => {
+  if (isRecording) stopRecording();
+  else startRecording();
+});
 
 els.authTabLogin.addEventListener('click', () => setAuthMode('login'));
 els.authTabRegister.addEventListener('click', () => setAuthMode('register'));

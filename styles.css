@@ -488,6 +488,27 @@ code {
   margin-top: 8px;
 }
 
+.record-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.record-row .btn { flex: 1; }
+.record-timer {
+  min-width: 58px;
+  color: var(--error);
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.record-row.recording .btn.secondary {
+  background: var(--error-bg);
+  color: var(--error);
+  border-color: #f2c9c4;
+}
+
 .last-saved {
   min-height: 18px;
   margin: 10px 2px 0;
