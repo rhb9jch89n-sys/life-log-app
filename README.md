@@ -8,13 +8,16 @@
 - 发送方式：调用 GitHub `repository_dispatch`（事件类型 `life-log`）
 - 云端由 `rhb9jch89n-sys/obsidian-vault` 仓库里的 GitHub Actions 追加到 `生活记录/YYYY-MM-DD-生活记录.md`
 - 支持从手机选择照片、PDF、录音等文件上传到仓库的 `附件/`（受 GitHub 限制，网页上限 75MB；使用 Git Data API 创建 blob/tree/commit 并更新 `main`），上传成功后自动把 Obsidian 链接插入输入框
+- 首次打开必须创建个人资料：昵称、性别、与孙哲皓的关系；每台手机生成唯一设备 ID，资料同时保存在浏览器本地和 `生活记录/用户资料/<设备ID>.json`
+- 每日记录会写入 `记录人：昵称（关系）`，不写入性别；文字停止输入 30 秒后自动上传
 
 ## 手机使用
 
 1. 用 Safari 打开 GitHub Pages 地址
-2. 首次打开粘贴 GitHub 细粒度 Token（仅授权 `obsidian-vault` 的 Contents: Read and write）并验证保存
-3. 分享 → 添加到主屏幕，得到“生活记录”图标
-4. 点图标 → 点输入框 → 打开你习惯的输入法语音按钮 → 说话 → 停 5 秒自动上传
+2. 首次打开填写昵称、性别、与孙哲皓的关系
+3. 粘贴孙哲皓提供的家庭共用 GitHub 细粒度 Token（仅授权 `obsidian-vault` 的 Contents: Read and write）并验证保存
+4. 分享 → 添加到主屏幕，得到“生活记录”图标
+5. 点图标 → 点输入框 → 打开你习惯的输入法语音按钮 → 说话 → 停 30 秒自动上传
 
 ## 本地文件
 

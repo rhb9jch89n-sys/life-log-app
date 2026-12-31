@@ -5,10 +5,30 @@ const API_BASE = 'https://api.github.com';
 const DISPATCH_URL = `${API_BASE}/repos/${REPO}/dispatches`;
 const TOKEN_KEY = 'lifeLogToken';
 const DRAFT_KEY = 'lifeLogDraft';
-const AUTO_DELAY_MS = 5000;
+const PROFILE_KEY = 'lifeLogProfile';
+const DEVICE_KEY = 'lifeLogDeviceId';
+const PROFILE_DIRTY_KEY = 'lifeLogProfileDirty';
+const PROFILE_DIR = '生活记录/用户资料';
+const RELATION_OPTIONS = ['本人', '爸爸', '妈妈', '哥哥', '姐姐', '弟弟', '妹妹', '朋友', '同学', '其他'];
+const AUTO_DELAY_MS = 30000;
 const MAX_FILE_SIZE = 75 * 1024 * 1024;
 
 const els = {
+  profileBtn: document.getElementById('profileBtn'),
+  profileChipText: document.getElementById('profileChipText'),
+  profileCard: document.getElementById('profileCard'),
+  profileTitle: document.getElementById('profileTitle'),
+  nicknameInput: document.getElementById('nicknameInput'),
+  genderInputs: document.querySelectorAll('input[name="gender"]'),
+  relationSelect: document.getElementById('relationSelect'),
+  relationOtherWrap: document.getElementById('relationOtherWrap'),
+  relationOtherInput: document.getElementById('relationOtherInput'),
+  profileHint: document.getElementById('profileHint'),
+  saveProfileBtn: document.getElementById('saveProfileBtn'),
+  cancelProfileBtn: document.getElementById('cancelProfileBtn'),
+  deviceIdText: document.getElementById('deviceIdText'),
+  recordCard: document.getElementById('recordCard'),
+  helpCard: document.getElementById('helpCard'),
   setupCard: document.getElementById('setupCard'),
   tokenInput: document.getElementById('tokenInput'),
   saveTokenBtn: document.getElementById('saveTokenBtn'),
@@ -36,6 +56,9 @@ let isVerifying = false;
 let isUploading = false;
 let settingsOpen = false;
 let toastTimer = null;
+let profile = null;
+let deviceId = '';
+let isProfileEditing = false;
 
 function readLocal(key) {
   try {
@@ -58,6 +81,252 @@ function removeLocal(key) {
     localStorage.removeItem(key);
   } catch (error) {
     // Ignore storage errors.
+  }
+}
+
+function readJsonLocal(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function writeJsonLocal(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (error) {
+    // Storage can be unavailable in private mode.
+  }
+}
+
+function makeDeviceId() {
+  try {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    if (window.crypto && window.crypto.getRandomValues) {
+      const bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  } catch (error) {
+    // Fall through to a simple fallback ID.
+  }
+  return `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function setProfileFormFromProfile(value) {
+  els.nicknameInput.value = value ? value.nickname : '';
+  Array.from(els.genderInputs).forEach((input) => {
+    input.checked = Boolean(value && input.value === value.gender);
+  });
+  els.relationOtherInput.value = '';
+  if (value) {
+    if (RELATION_OPTIONS.includes(value.relation)) {
+      els.relationSelect.value = value.relation;
+      els.relationOtherWrap.classList.add('hidden');
+    } else {
+      els.relationSelect.value = '其他';
+      els.relationOtherWrap.classList.remove('hidden');
+      els.relationOtherInput.value = value.relation;
+    }
+  } else {
+    els.relationSelect.value = '';
+    els.relationOtherWrap.classList.add('hidden');
+  }
+  els.profileHint.textContent = '';
+}
+
+function refreshView() {
+  const editingProfile = !profile || isProfileEditing;
+  els.profileCard.classList.toggle('hidden', !editingProfile);
+  els.recordCard.classList.toggle('hidden', editingProfile);
+  els.helpCard.classList.toggle('hidden', editingProfile);
+  els.setupCard.classList.toggle('hidden', editingProfile || !settingsOpen);
+  els.profileBtn.classList.toggle('hidden', editingProfile || !profile);
+  els.profileChipText.textContent = profile ? `${profile.nickname}（${profile.relation}）` : '';
+  els.profileTitle.textContent = profile ? '修改个人资料' : '先介绍一下自己';
+  els.saveProfileBtn.textContent = profile ? '保存修改' : '保存并开始记录';
+  els.cancelProfileBtn.classList.toggle('hidden', !profile);
+  els.deviceIdText.textContent = deviceId || '';
+}
+
+function openProfileEditor(show) {
+  if (show) {
+    isProfileEditing = true;
+    setProfileFormFromProfile(profile);
+    refreshView();
+  } else {
+    if (!profile) return;
+    isProfileEditing = false;
+    refreshView();
+  }
+}
+
+function updateRelationOtherVisibility() {
+  const isOther = els.relationSelect.value === '其他';
+  els.relationOtherWrap.classList.toggle('hidden', !isOther);
+}
+
+function collectProfileForm() {
+  const nickname = els.nicknameInput.value.trim();
+  if (!nickname) return { error: '请填写昵称' };
+  if (nickname.length > 20) return { error: '昵称最多 20 个字' };
+
+  const genderInput = Array.from(els.genderInputs).find((input) => input.checked);
+  if (!genderInput) return { error: '请选择性别' };
+
+  let relation = els.relationSelect.value;
+  if (!relation) return { error: '请选择你与孙哲皓的关系' };
+  if (relation === '其他') {
+    relation = els.relationOtherInput.value.trim();
+    if (!relation) return { error: '请填写具体关系' };
+    if (relation.length > 20) return { error: '关系最多 20 个字' };
+  }
+  return {
+    data: {
+      nickname,
+      gender: genderInput.value,
+      relation,
+    },
+  };
+}
+
+function encodeBase64Utf8(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function decodeBase64Utf8(value) {
+  const binary = atob(String(value || '').replace(/\s/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function profileCloudPath(id) {
+  return `${PROFILE_DIR}/${id}.json`.split('/').map(encodeURIComponent).join('/');
+}
+
+async function fetchCloudProfile() {
+  if (!token || !deviceId) return null;
+  try {
+    const data = await githubJson(`/contents/${profileCloudPath(deviceId)}`, { method: 'GET' });
+    if (!data || !data.content) return null;
+    const value = JSON.parse(decodeBase64Utf8(data.content));
+    if (
+      value &&
+      value.device_id === deviceId &&
+      typeof value.nickname === 'string' &&
+      typeof value.gender === 'string' &&
+      typeof value.relation === 'string'
+    ) {
+      return value;
+    }
+    return null;
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
+}
+
+async function pushProfileToCloud(value) {
+  if (!token || !value) return false;
+  const path = profileCloudPath(value.device_id);
+  try {
+    let exists = false;
+    let existingSha = null;
+    try {
+      const existing = await githubJson(`/contents/${path}`, { method: 'GET' });
+      exists = true;
+      existingSha = existing && existing.sha ? existing.sha : null;
+      if (existing && existing.content) {
+        try {
+          const remote = JSON.parse(decodeBase64Utf8(existing.content));
+          if (JSON.stringify(remote) === JSON.stringify(value)) {
+            removeLocal(PROFILE_DIRTY_KEY);
+            return true;
+          }
+        } catch (error) {
+          // Damaged remote profile: overwrite it below.
+        }
+      }
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+
+    const stamp = beijingParts(new Date());
+    const message = `用户资料 ${stamp.date} ${stamp.time} +08:00: ${exists ? '更新' : '创建'} ${value.nickname}`;
+    const body = {
+      message,
+      content: encodeBase64Utf8(`${JSON.stringify(value, null, 2)}\n`),
+      branch: 'main',
+    };
+    if (existingSha) body.sha = existingSha;
+    await githubJson(`/contents/${path}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+    removeLocal(PROFILE_DIRTY_KEY);
+    return true;
+  } catch (error) {
+    writeLocal(PROFILE_DIRTY_KEY, '1');
+    console.error('Profile sync failed:', error);
+    showToast('资料已保存在本机，但云端备份失败，稍后重试', 'warn');
+    return false;
+  }
+}
+
+async function saveProfile() {
+  const result = collectProfileForm();
+  if (result.error) {
+    els.profileHint.textContent = result.error;
+    showToast(result.error, 'warn');
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const oldProfile = profile;
+  profile = {
+    device_id: deviceId,
+    nickname: result.data.nickname,
+    gender: result.data.gender,
+    relation: result.data.relation,
+    created_at: oldProfile && oldProfile.created_at ? oldProfile.created_at : nowIso,
+    updated_at: nowIso,
+  };
+  writeLocal(DEVICE_KEY, deviceId);
+  writeJsonLocal(PROFILE_KEY, profile);
+  writeLocal(PROFILE_DIRTY_KEY, '1');
+  isProfileEditing = false;
+  settingsOpen = !token;
+  els.profileHint.textContent = '';
+  refreshView();
+  showToast('资料已保存', 'ok');
+  setStatus(
+    token
+      ? `你好，${profile.nickname}（${profile.relation}）`
+      : '资料已保存在本机；设置 Token 后会同步到云端',
+    token ? 'ok' : 'warn'
+  );
+
+  if (token) {
+    await pushProfileToCloud(profile);
+  }
+  if (token && !isProfileEditing) {
+    try { els.noteInput.focus({ preventScroll: true }); } catch (error) { /* Optional. */ }
   }
 }
 
@@ -111,9 +380,9 @@ function saveDraft() {
 
 function openSetup(show) {
   settingsOpen = show;
-  els.setupCard.classList.toggle('hidden', !show);
   if (!show) {
     els.tokenInput.value = '';
+    refreshView();
     return;
   }
   els.tokenInput.value = '';
@@ -122,9 +391,10 @@ function openSetup(show) {
     : '粘贴 github_pat_ 开头的 Token';
   els.setupHint.textContent = token
     ? 'Token 已保存在这台手机。需要更换时粘贴新的并验证；也可以清除它。'
-    : '第一次使用：粘贴你为这个仓库创建的 GitHub 细粒度 Token。Token 只保存在这台手机上。';
+    : '第一次使用：请粘贴孙哲皓提供的家庭共用 GitHub 细粒度 Token。Token 只保存在这台手机上。';
   els.clearTokenBtn.classList.toggle('hidden', !token);
   els.saveTokenBtn.textContent = '验证并保存';
+  refreshView();
 }
 
 function updateCountdown() {
@@ -136,6 +406,10 @@ function updateCountdown() {
 function scheduleAutoSave() {
   clearAutoTimers();
   if (isComposing || isSubmitting || isVerifying || isUploading) return;
+  if (!profile) {
+    openProfileEditor(true);
+    return;
+  }
 
   const value = els.noteInput.value;
   if (!value.trim()) {
@@ -159,6 +433,11 @@ function scheduleAutoSave() {
 async function submitNote(reason) {
   clearAutoTimers();
   if (isSubmitting || isVerifying || isUploading) return;
+  if (!profile) {
+    openProfileEditor(true);
+    setStatus('请先填写昵称、性别和关系', 'warn');
+    return;
+  }
 
   const text = els.noteInput.value;
   if (!text.trim()) {
@@ -191,6 +470,8 @@ async function submitNote(reason) {
         client_payload: {
           text,
           captured_at: new Date().toISOString(),
+          nickname: profile.nickname,
+          relation: profile.relation,
         },
       }),
     });
@@ -270,6 +551,9 @@ async function verifyAndSaveToken() {
       openSetup(false);
       setStatus('Token 已保存，可以开始记录了', 'ok');
       showToast('Token 验证成功并已保存', 'ok');
+      if (profile) {
+        await pushProfileToCloud(profile);
+      }
     } else if (response.status === 401) {
       showToast('Token 无效或已过期', 'error');
     } else if (response.status === 404) {
@@ -461,6 +745,11 @@ async function uploadFileToGitHub(file, path, message) {
 
 async function handleFiles(files) {
   if (!files || !files.length || isUploading) return;
+  if (!profile) {
+    openProfileEditor(true);
+    showToast('请先填写个人资料', 'warn');
+    return;
+  }
   if (!token) {
     openSetup(true);
     showToast('请先设置 GitHub Token', 'warn');
@@ -522,7 +811,7 @@ async function handleFiles(files) {
         'error'
       );
     } else if (links.length) {
-      setStatus(`已上传 ${links.length} 个文件，链接已插入，停止输入 5 秒后自动保存`, 'ok');
+      setStatus(`已上传 ${links.length} 个文件，链接已插入，停止输入 30 秒后自动保存`, 'ok');
     }
   } finally {
     isUploading = false;
@@ -561,6 +850,11 @@ els.saveBtn.addEventListener('click', () => {
 
 els.clearBtn.addEventListener('click', clearNote);
 els.uploadBtn.addEventListener('click', () => {
+  if (!profile) {
+    openProfileEditor(true);
+    showToast('请先填写个人资料', 'warn');
+    return;
+  }
   if (!token) {
     openSetup(true);
     showToast('请先设置 GitHub Token', 'warn');
@@ -576,6 +870,10 @@ els.fileInput.addEventListener('change', () => {
 els.settingsBtn.addEventListener('click', () => openSetup(!settingsOpen));
 els.saveTokenBtn.addEventListener('click', verifyAndSaveToken);
 els.clearTokenBtn.addEventListener('click', clearToken);
+els.profileBtn.addEventListener('click', () => openProfileEditor(true));
+els.saveProfileBtn.addEventListener('click', saveProfile);
+els.cancelProfileBtn.addEventListener('click', () => openProfileEditor(false));
+els.relationSelect.addEventListener('change', updateRelationOtherVisibility);
 
 els.tokenInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') {
@@ -594,6 +892,31 @@ document.addEventListener('visibilitychange', () => {
 
 function init() {
   token = readLocal(TOKEN_KEY);
+  deviceId = readLocal(DEVICE_KEY) || makeDeviceId();
+  writeLocal(DEVICE_KEY, deviceId);
+
+  const storedProfile = readJsonLocal(PROFILE_KEY);
+  if (
+    storedProfile &&
+    typeof storedProfile.nickname === 'string' &&
+    storedProfile.nickname.trim() &&
+    typeof storedProfile.gender === 'string' &&
+    storedProfile.gender &&
+    typeof storedProfile.relation === 'string' &&
+    storedProfile.relation
+  ) {
+    profile = storedProfile;
+    if (profile.device_id) {
+      deviceId = profile.device_id;
+      writeLocal(DEVICE_KEY, deviceId);
+    } else {
+      profile.device_id = deviceId;
+      writeJsonLocal(PROFILE_KEY, profile);
+    }
+  } else {
+    profile = null;
+  }
+
   updateDateLabel();
 
   const draft = readLocal(DRAFT_KEY);
@@ -602,18 +925,47 @@ function init() {
     els.lastSaved.textContent = '已恢复上次没保存的内容';
   }
 
-  if (token) {
-    openSetup(false);
-    setStatus('准备好了，点下面输入框开始', 'idle');
+  isProfileEditing = !profile;
+  settingsOpen = !token;
+  setProfileFormFromProfile(profile);
+  refreshView();
+
+  if (!profile) {
+    setStatus('先填写昵称、性别和关系，开始使用', 'idle');
+  } else if (!token) {
+    setStatus('还没有设置 Token，请粘贴孙哲皓提供的 Token', 'warn');
   } else {
-    openSetup(true);
-    setStatus('还没有设置 Token，请先点右上角 ⚙', 'warn');
+    setStatus('准备好了，点下面输入框开始', 'idle');
   }
 
-  try {
-    els.noteInput.focus({ preventScroll: true });
-  } catch (error) {
-    // Autofocus is a convenience only.
+  if (!profile && token) {
+    fetchCloudProfile()
+      .then((cloudProfile) => {
+        if (!cloudProfile) return;
+        profile = cloudProfile;
+        deviceId = cloudProfile.device_id;
+        writeLocal(DEVICE_KEY, deviceId);
+        writeJsonLocal(PROFILE_KEY, profile);
+        isProfileEditing = false;
+        refreshView();
+        setStatus('已从云端恢复资料，可以开始记录了', 'ok');
+        showToast('已从云端恢复资料', 'ok');
+      })
+      .catch((error) => {
+        console.error('Profile restore failed:', error);
+      });
+  }
+
+  if (profile && token && readLocal(PROFILE_DIRTY_KEY) === '1') {
+    pushProfileToCloud(profile).catch(() => {});
+  }
+
+  if (profile && !isProfileEditing) {
+    try {
+      els.noteInput.focus({ preventScroll: true });
+    } catch (error) {
+      // Autofocus is a convenience only.
+    }
   }
 
   if ('serviceWorker' in navigator) {
