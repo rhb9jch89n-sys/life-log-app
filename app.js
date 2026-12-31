@@ -57,6 +57,7 @@ const els = {
   clearBtn: document.getElementById('clearBtn'),
   uploadBtn: document.getElementById('uploadBtn'),
   fileInput: document.getElementById('fileInput'),
+  summaryBtn: document.getElementById('summaryBtn'),
   statusBar: document.getElementById('statusBar'),
   lastSaved: document.getElementById('lastSaved'),
   dateLabel: document.getElementById('dateLabel'),
@@ -78,6 +79,7 @@ let isComposing = false;
 let isSubmitting = false;
 let isVerifying = false;
 let isUploading = false;
+let isRequestingSummary = false;
 let toastTimer = null;
 let recoveryCodeValue = '';
 
@@ -1031,6 +1033,57 @@ async function handleFiles(files) {
   }
 }
 
+async function triggerAiSummary() {
+  if (isRequestingSummary) return;
+  if (!session) {
+    refreshView();
+    showToast('请先登录或注册账号', 'warn');
+    return;
+  }
+  if (!token) {
+    openSetup(true);
+    showToast('请先设置 GitHub Token', 'warn');
+    return;
+  }
+
+  isRequestingSummary = true;
+  els.summaryBtn.disabled = true;
+  els.summaryBtn.textContent = '正在请求整理…';
+  try {
+    const response = await fetch(DISPATCH_URL, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        event_type: 'ai-summary',
+        client_payload: {
+          date: beijingParts(new Date()).date,
+          requested_by: session.nickname,
+        },
+      }),
+    });
+    if (response.status === 204) {
+      setStatus('已发送 AI 整理请求，稍后到「整理」文件夹查看', 'ok');
+      showToast('AI 整理请求已发送', 'ok');
+    } else if (response.status === 401) {
+      setStatus('Token 无效或已过期，请点右上角 ⚙ 重新设置', 'error');
+    } else {
+      setStatus(`发送整理请求失败（${response.status}）`, 'error');
+    }
+  } catch (error) {
+    setStatus('网络连接失败，未能发送整理请求', 'error');
+    showToast('网络失败', 'error');
+  } finally {
+    isRequestingSummary = false;
+    els.summaryBtn.disabled = false;
+    els.summaryBtn.textContent = 'AI 整理今天';
+  }
+}
+
 els.authTabLogin.addEventListener('click', () => setAuthMode('login'));
 els.authTabRegister.addEventListener('click', () => setAuthMode('register'));
 els.forgotPasswordBtn.addEventListener('click', () => {
@@ -1094,6 +1147,7 @@ els.fileInput.addEventListener('change', () => {
   els.fileInput.value = '';
   handleFiles(files);
 });
+els.summaryBtn.addEventListener('click', triggerAiSummary);
 els.profileBtn.addEventListener('click', () => openSetup(true));
 els.settingsBtn.addEventListener('click', () => {
   if (!token) {

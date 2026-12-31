@@ -149,6 +149,10 @@
           <input id="fileInput" class="sr-only" type="file" multiple tabindex="-1">
         </div>
         <p class="hint upload-hint">照片、PDF、录音等会保存到仓库的 <code>附件/</code>，链接会自动插入上面的输入框；受 GitHub 限制，单个文件最大 75MB。</p>
+        <div class="upload-row">
+          <button id="summaryBtn" class="btn secondary" type="button">AI 整理今天</button>
+        </div>
+        <p class="hint">点一下让 AI 根据今天的文字和照片生成个人/家庭日报；稍后到「整理」文件夹查看。</p>
         <p id="lastSaved" class="last-saved"></p>
       </section>
 
@@ -160,6 +164,7 @@
           <li>切到你习惯的输入法，点它的语音按钮说话，文字会进入输入框。</li>
           <li>说完停 30 秒，软件会自动把文字上传到 GitHub 的 <code>生活记录/你的昵称/</code>，并带上你的昵称和关系。</li>
           <li>要带照片或文件时，点“上传文件 / 图片”，选好后会自动上传到 <code>附件/</code>，并把链接插入输入框。</li>
+          <li>想马上看 AI 整理结果，点“AI 整理今天”；每晚也会自动整理。</li>
         </ol>
         <p class="help-note">苹果不允许网页自动切换到第三方输入法或替你按语音键，所以第 2、3 步需要你手动点一下。</p>
       </section>
