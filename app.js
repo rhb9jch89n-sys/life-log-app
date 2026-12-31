@@ -5,36 +5,53 @@ const API_BASE = 'https://api.github.com';
 const DISPATCH_URL = `${API_BASE}/repos/${REPO}/dispatches`;
 const TOKEN_KEY = 'lifeLogToken';
 const DRAFT_KEY = 'lifeLogDraft';
-const PROFILE_KEY = 'lifeLogProfile';
-const DEVICE_KEY = 'lifeLogDeviceId';
-const PROFILE_DIRTY_KEY = 'lifeLogProfileDirty';
-const PROFILE_DIR = '生活记录/用户资料';
-const RELATION_OPTIONS = ['本人', '爸爸', '妈妈', '哥哥', '姐姐', '弟弟', '妹妹', '朋友', '同学', '其他'];
+const SESSION_KEY = 'lifeLogSession';
+const LAST_NICKNAME_KEY = 'lifeLogLastNickname';
+const ACCOUNT_DIR = '账号';
 const AUTO_DELAY_MS = 30000;
 const MAX_FILE_SIZE = 75 * 1024 * 1024;
+const PASSWORD_MIN = 8;
+const PBKDF2_ITERATIONS = 210000;
+const RELATION_OPTIONS = ['本人', '爸爸', '妈妈', '哥哥', '姐姐', '弟弟', '妹妹', '朋友', '同学', '其他'];
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const els = {
   profileBtn: document.getElementById('profileBtn'),
   profileChipText: document.getElementById('profileChipText'),
-  profileCard: document.getElementById('profileCard'),
-  profileTitle: document.getElementById('profileTitle'),
-  nicknameInput: document.getElementById('nicknameInput'),
-  genderInputs: document.querySelectorAll('input[name="gender"]'),
-  relationSelect: document.getElementById('relationSelect'),
-  relationOtherWrap: document.getElementById('relationOtherWrap'),
-  relationOtherInput: document.getElementById('relationOtherInput'),
-  profileHint: document.getElementById('profileHint'),
-  saveProfileBtn: document.getElementById('saveProfileBtn'),
-  cancelProfileBtn: document.getElementById('cancelProfileBtn'),
-  deviceIdText: document.getElementById('deviceIdText'),
-  recordCard: document.getElementById('recordCard'),
-  helpCard: document.getElementById('helpCard'),
+  settingsBtn: document.getElementById('settingsBtn'),
   setupCard: document.getElementById('setupCard'),
+  setupHint: document.getElementById('setupHint'),
   tokenInput: document.getElementById('tokenInput'),
   saveTokenBtn: document.getElementById('saveTokenBtn'),
   clearTokenBtn: document.getElementById('clearTokenBtn'),
-  setupHint: document.getElementById('setupHint'),
-  settingsBtn: document.getElementById('settingsBtn'),
+  accountBox: document.getElementById('accountBox'),
+  accountSummary: document.getElementById('accountSummary'),
+  logoutBtn: document.getElementById('logoutBtn'),
+  authCard: document.getElementById('authCard'),
+  authTitle: document.getElementById('authTitle'),
+  authHint: document.getElementById('authHint'),
+  authTabLogin: document.getElementById('authTabLogin'),
+  authTabRegister: document.getElementById('authTabRegister'),
+  loginSection: document.getElementById('loginSection'),
+  loginNickname: document.getElementById('loginNickname'),
+  loginPassword: document.getElementById('loginPassword'),
+  loginBtn: document.getElementById('loginBtn'),
+  forgotPasswordBtn: document.getElementById('forgotPasswordBtn'),
+  registerSection: document.getElementById('registerSection'),
+  registerNickname: document.getElementById('registerNickname'),
+  registerRelation: document.getElementById('registerRelation'),
+  registerPassword: document.getElementById('registerPassword'),
+  registerConfirm: document.getElementById('registerConfirm'),
+  registerBtn: document.getElementById('registerBtn'),
+  resetSection: document.getElementById('resetSection'),
+  resetNickname: document.getElementById('resetNickname'),
+  resetCode: document.getElementById('resetCode'),
+  resetPassword: document.getElementById('resetPassword'),
+  resetConfirm: document.getElementById('resetConfirm'),
+  resetBtn: document.getElementById('resetBtn'),
+  backToLoginBtn: document.getElementById('backToLoginBtn'),
+  recordCard: document.getElementById('recordCard'),
+  helpCard: document.getElementById('helpCard'),
   noteInput: document.getElementById('noteInput'),
   saveBtn: document.getElementById('saveBtn'),
   clearBtn: document.getElementById('clearBtn'),
@@ -43,10 +60,17 @@ const els = {
   statusBar: document.getElementById('statusBar'),
   lastSaved: document.getElementById('lastSaved'),
   dateLabel: document.getElementById('dateLabel'),
+  recoveryOverlay: document.getElementById('recoveryOverlay'),
+  recoveryCode: document.getElementById('recoveryCode'),
+  copyRecoveryBtn: document.getElementById('copyRecoveryBtn'),
+  recoveryDoneBtn: document.getElementById('recoveryDoneBtn'),
   toast: document.getElementById('toast'),
 };
 
 let token = '';
+let session = null;
+let authMode = 'login';
+let settingsOpen = false;
 let autoTimer = null;
 let countdownTimer = null;
 let autoDeadline = 0;
@@ -54,11 +78,8 @@ let isComposing = false;
 let isSubmitting = false;
 let isVerifying = false;
 let isUploading = false;
-let settingsOpen = false;
 let toastTimer = null;
-let profile = null;
-let deviceId = '';
-let isProfileEditing = false;
+let recoveryCodeValue = '';
 
 function readLocal(key) {
   try {
@@ -101,233 +122,18 @@ function writeJsonLocal(key, value) {
   }
 }
 
-function makeDeviceId() {
-  try {
-    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
-      return window.crypto.randomUUID();
-    }
-    if (window.crypto && window.crypto.getRandomValues) {
-      const bytes = new Uint8Array(16);
-      window.crypto.getRandomValues(bytes);
-      bytes[6] = (bytes[6] & 0x0f) | 0x40;
-      bytes[8] = (bytes[8] & 0x3f) | 0x80;
-      const hex = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
-      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-    }
-  } catch (error) {
-    // Fall through to a simple fallback ID.
+function loadSession() {
+  const value = readJsonLocal(SESSION_KEY);
+  if (value && typeof value.nickname === 'string' && value.nickname && typeof value.relation === 'string' && value.relation) {
+    return { nickname: value.nickname, relation: value.relation };
   }
-  return `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return null;
 }
 
-function setProfileFormFromProfile(value) {
-  els.nicknameInput.value = value ? value.nickname : '';
-  Array.from(els.genderInputs).forEach((input) => {
-    input.checked = Boolean(value && input.value === value.gender);
-  });
-  els.relationOtherInput.value = '';
-  if (value) {
-    if (RELATION_OPTIONS.includes(value.relation)) {
-      els.relationSelect.value = value.relation;
-      els.relationOtherWrap.classList.add('hidden');
-    } else {
-      els.relationSelect.value = '其他';
-      els.relationOtherWrap.classList.remove('hidden');
-      els.relationOtherInput.value = value.relation;
-    }
-  } else {
-    els.relationSelect.value = '';
-    els.relationOtherWrap.classList.add('hidden');
-  }
-  els.profileHint.textContent = '';
-}
-
-function refreshView() {
-  const editingProfile = !profile || isProfileEditing;
-  els.profileCard.classList.toggle('hidden', !editingProfile);
-  els.recordCard.classList.toggle('hidden', editingProfile);
-  els.helpCard.classList.toggle('hidden', editingProfile);
-  els.setupCard.classList.toggle('hidden', editingProfile || !settingsOpen);
-  els.profileBtn.classList.toggle('hidden', editingProfile || !profile);
-  els.profileChipText.textContent = profile ? `${profile.nickname}（${profile.relation}）` : '';
-  els.profileTitle.textContent = profile ? '修改个人资料' : '先介绍一下自己';
-  els.saveProfileBtn.textContent = profile ? '保存修改' : '保存并开始记录';
-  els.cancelProfileBtn.classList.toggle('hidden', !profile);
-  els.deviceIdText.textContent = deviceId || '';
-}
-
-function openProfileEditor(show) {
-  if (show) {
-    isProfileEditing = true;
-    setProfileFormFromProfile(profile);
-    refreshView();
-  } else {
-    if (!profile) return;
-    isProfileEditing = false;
-    refreshView();
-  }
-}
-
-function updateRelationOtherVisibility() {
-  const isOther = els.relationSelect.value === '其他';
-  els.relationOtherWrap.classList.toggle('hidden', !isOther);
-}
-
-function collectProfileForm() {
-  const nickname = els.nicknameInput.value.trim();
-  if (!nickname) return { error: '请填写昵称' };
-  if (nickname.length > 20) return { error: '昵称最多 20 个字' };
-
-  const genderInput = Array.from(els.genderInputs).find((input) => input.checked);
-  if (!genderInput) return { error: '请选择性别' };
-
-  let relation = els.relationSelect.value;
-  if (!relation) return { error: '请选择你与孙哲皓的关系' };
-  if (relation === '其他') {
-    relation = els.relationOtherInput.value.trim();
-    if (!relation) return { error: '请填写具体关系' };
-    if (relation.length > 20) return { error: '关系最多 20 个字' };
-  }
-  return {
-    data: {
-      nickname,
-      gender: genderInput.value,
-      relation,
-    },
-  };
-}
-
-function encodeBase64Utf8(text) {
-  const bytes = new TextEncoder().encode(text);
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
-function decodeBase64Utf8(value) {
-  const binary = atob(String(value || '').replace(/\s/g, ''));
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new TextDecoder().decode(bytes);
-}
-
-function profileCloudPath(id) {
-  return `${PROFILE_DIR}/${id}.json`.split('/').map(encodeURIComponent).join('/');
-}
-
-async function fetchCloudProfile() {
-  if (!token || !deviceId) return null;
-  try {
-    const data = await githubJson(`/contents/${profileCloudPath(deviceId)}`, { method: 'GET' });
-    if (!data || !data.content) return null;
-    const value = JSON.parse(decodeBase64Utf8(data.content));
-    if (
-      value &&
-      value.device_id === deviceId &&
-      typeof value.nickname === 'string' &&
-      typeof value.gender === 'string' &&
-      typeof value.relation === 'string'
-    ) {
-      return value;
-    }
-    return null;
-  } catch (error) {
-    if (error.status === 404) return null;
-    throw error;
-  }
-}
-
-async function pushProfileToCloud(value) {
-  if (!token || !value) return false;
-  const path = profileCloudPath(value.device_id);
-  try {
-    let exists = false;
-    let existingSha = null;
-    try {
-      const existing = await githubJson(`/contents/${path}`, { method: 'GET' });
-      exists = true;
-      existingSha = existing && existing.sha ? existing.sha : null;
-      if (existing && existing.content) {
-        try {
-          const remote = JSON.parse(decodeBase64Utf8(existing.content));
-          if (JSON.stringify(remote) === JSON.stringify(value)) {
-            removeLocal(PROFILE_DIRTY_KEY);
-            return true;
-          }
-        } catch (error) {
-          // Damaged remote profile: overwrite it below.
-        }
-      }
-    } catch (error) {
-      if (error.status !== 404) throw error;
-    }
-
-    const stamp = beijingParts(new Date());
-    const message = `用户资料 ${stamp.date} ${stamp.time} +08:00: ${exists ? '更新' : '创建'} ${value.nickname}`;
-    const body = {
-      message,
-      content: encodeBase64Utf8(`${JSON.stringify(value, null, 2)}\n`),
-      branch: 'main',
-    };
-    if (existingSha) body.sha = existingSha;
-    await githubJson(`/contents/${path}`, {
-      method: 'PUT',
-      body: JSON.stringify(body),
-    });
-    removeLocal(PROFILE_DIRTY_KEY);
-    return true;
-  } catch (error) {
-    writeLocal(PROFILE_DIRTY_KEY, '1');
-    console.error('Profile sync failed:', error);
-    showToast('资料已保存在本机，但云端备份失败，稍后重试', 'warn');
-    return false;
-  }
-}
-
-async function saveProfile() {
-  const result = collectProfileForm();
-  if (result.error) {
-    els.profileHint.textContent = result.error;
-    showToast(result.error, 'warn');
-    return;
-  }
-
-  const nowIso = new Date().toISOString();
-  const oldProfile = profile;
-  profile = {
-    device_id: deviceId,
-    nickname: result.data.nickname,
-    gender: result.data.gender,
-    relation: result.data.relation,
-    created_at: oldProfile && oldProfile.created_at ? oldProfile.created_at : nowIso,
-    updated_at: nowIso,
-  };
-  writeLocal(DEVICE_KEY, deviceId);
-  writeJsonLocal(PROFILE_KEY, profile);
-  writeLocal(PROFILE_DIRTY_KEY, '1');
-  isProfileEditing = false;
-  settingsOpen = !token;
-  els.profileHint.textContent = '';
-  refreshView();
-  showToast('资料已保存', 'ok');
-  setStatus(
-    token
-      ? `你好，${profile.nickname}（${profile.relation}）`
-      : '资料已保存在本机；设置 Token 后会同步到云端',
-    token ? 'ok' : 'warn'
-  );
-
-  if (token) {
-    await pushProfileToCloud(profile);
-  }
-  if (token && !isProfileEditing) {
-    try { els.noteInput.focus({ preventScroll: true }); } catch (error) { /* Optional. */ }
-  }
+function saveSession() {
+  if (!session) return;
+  writeJsonLocal(SESSION_KEY, session);
+  writeLocal(LAST_NICKNAME_KEY, session.nickname);
 }
 
 function updateDateLabel() {
@@ -357,6 +163,66 @@ function showToast(message, kind) {
   }, 3200);
 }
 
+function authMessage(message, kind) {
+  els.authHint.textContent = message;
+  els.authHint.className = `setup-hint${kind === 'error' ? ' error-text' : kind === 'ok' ? ' ok-text' : ''}`;
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  els.loginSection.classList.toggle('hidden', mode !== 'login');
+  els.registerSection.classList.toggle('hidden', mode !== 'register');
+  els.resetSection.classList.toggle('hidden', mode !== 'reset');
+  els.authTabLogin.classList.toggle('active', mode === 'login');
+  els.authTabRegister.classList.toggle('active', mode === 'register');
+  if (mode === 'register') {
+    els.authTitle.textContent = '注册新账号';
+    els.authHint.textContent = '第一次使用请注册账号。账号资料会保存在云端私有仓库。';
+  } else if (mode === 'reset') {
+    els.authTitle.textContent = '找回密码';
+    els.authHint.textContent = '输入昵称、恢复码和新密码来重置密码。';
+  } else {
+    els.authTitle.textContent = '登录生活记录';
+    els.authHint.textContent = '用昵称和密码登录；第一次使用请先注册账号。';
+  }
+  els.authHint.className = 'setup-hint';
+}
+
+function refreshView() {
+  const hasToken = Boolean(token);
+  const loggedIn = Boolean(hasToken && session);
+  const showSetup = !hasToken || settingsOpen;
+  const showAuth = Boolean(hasToken && !session);
+
+  els.setupCard.classList.toggle('hidden', !showSetup);
+  els.authCard.classList.toggle('hidden', !showAuth);
+  els.recordCard.classList.toggle('hidden', !loggedIn);
+  els.helpCard.classList.toggle('hidden', !loggedIn);
+  els.profileBtn.classList.toggle('hidden', !loggedIn);
+  els.profileChipText.textContent = session ? `${session.nickname}（${session.relation}）` : '';
+  els.accountBox.classList.toggle('hidden', !session);
+  els.accountSummary.textContent = session ? `${session.nickname}（${session.relation}）` : '';
+}
+
+function openSetup(show) {
+  settingsOpen = show;
+  if (!show) {
+    els.tokenInput.value = '';
+    refreshView();
+    return;
+  }
+  els.tokenInput.value = '';
+  els.tokenInput.placeholder = token
+    ? '已保存 Token；如需更换，粘贴新的 Token'
+    : '粘贴 github_pat_ 开头的 Token';
+  els.setupHint.textContent = token
+    ? 'Token 已保存在这台手机。需要更换时粘贴新的并验证；也可以清除它。'
+    : '请先粘贴孙哲皓提供的家庭共用 GitHub 细粒度 Token，之后才能登录或注册账号。Token 只保存在这台手机上。';
+  els.clearTokenBtn.classList.toggle('hidden', !token);
+  els.saveTokenBtn.textContent = '验证并保存';
+  refreshView();
+}
+
 function clearAutoTimers() {
   if (autoTimer) {
     clearTimeout(autoTimer);
@@ -378,25 +244,6 @@ function saveDraft() {
   }
 }
 
-function openSetup(show) {
-  settingsOpen = show;
-  if (!show) {
-    els.tokenInput.value = '';
-    refreshView();
-    return;
-  }
-  els.tokenInput.value = '';
-  els.tokenInput.placeholder = token
-    ? '已保存 Token；如需更换，粘贴新的 Token'
-    : '粘贴 github_pat_ 开头的 Token';
-  els.setupHint.textContent = token
-    ? 'Token 已保存在这台手机。需要更换时粘贴新的并验证；也可以清除它。'
-    : '第一次使用：请粘贴孙哲皓提供的家庭共用 GitHub 细粒度 Token。Token 只保存在这台手机上。';
-  els.clearTokenBtn.classList.toggle('hidden', !token);
-  els.saveTokenBtn.textContent = '验证并保存';
-  refreshView();
-}
-
 function updateCountdown() {
   if (!autoDeadline) return;
   const left = Math.max(0, Math.ceil((autoDeadline - Date.now()) / 1000));
@@ -406,8 +253,8 @@ function updateCountdown() {
 function scheduleAutoSave() {
   clearAutoTimers();
   if (isComposing || isSubmitting || isVerifying || isUploading) return;
-  if (!profile) {
-    openProfileEditor(true);
+  if (!session) {
+    refreshView();
     return;
   }
 
@@ -433,9 +280,9 @@ function scheduleAutoSave() {
 async function submitNote(reason) {
   clearAutoTimers();
   if (isSubmitting || isVerifying || isUploading) return;
-  if (!profile) {
-    openProfileEditor(true);
-    setStatus('请先填写昵称、性别和关系', 'warn');
+  if (!session) {
+    refreshView();
+    setStatus('请先登录或注册账号', 'warn');
     return;
   }
 
@@ -470,8 +317,8 @@ async function submitNote(reason) {
         client_payload: {
           text,
           captured_at: new Date().toISOString(),
-          nickname: profile.nickname,
-          relation: profile.relation,
+          nickname: session.nickname,
+          relation: session.relation,
         },
       }),
     });
@@ -519,6 +366,362 @@ async function submitNote(reason) {
   }
 }
 
+function validateNickname(nickname) {
+  if (!nickname) return '请填写昵称';
+  if (nickname.length > 20) return '昵称最多 20 个字';
+  if (/[\\/:*?"<>|\u0000-\u001f]/.test(nickname)) return '昵称不能包含 / \\ : * ? " < > | 等字符';
+  if (nickname.endsWith('.')) return '昵称不能以句点结尾';
+  return '';
+}
+
+function normalizeNickname(value) {
+  return String(value || '').trim().replace(/\s+/g, ' ');
+}
+
+function describeAuthError(error) {
+  if (error && error.status === 401) return 'Token 无效或已过期，请点右上角 ⚙ 重新设置';
+  if (error && error.status === 403) return 'Token 没有权限（需要 Contents: Read and write）';
+  if (error && error.status === 404) return '找不到账号或仓库（请检查昵称和 Token 授权）';
+  if (error && error.message) return error.message;
+  return '网络失败，请检查手机代理';
+}
+
+function setButtonBusy(button, busy, busyText) {
+  if (!button.dataset.normalText) button.dataset.normalText = button.textContent;
+  button.disabled = busy;
+  button.textContent = busy ? busyText : button.dataset.normalText;
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(value) {
+  const binary = atob(String(value || '').replace(/\s/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function encodeBase64Utf8(text) {
+  return bytesToBase64(new TextEncoder().encode(text));
+}
+
+function decodeBase64Utf8(value) {
+  return new TextDecoder().decode(base64ToBytes(value));
+}
+
+function ensureCrypto() {
+  if (!window.crypto || !window.crypto.subtle || !window.crypto.getRandomValues) {
+    throw new Error('当前浏览器不支持安全哈希，请升级浏览器或使用 Safari/Chrome 最新版');
+  }
+}
+
+async function deriveHash(secret, saltBytes, iterations) {
+  ensureCrypto();
+  const keyMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const bits = await window.crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  return bytesToBase64(new Uint8Array(bits));
+}
+
+async function hashSecret(secret) {
+  ensureCrypto();
+  const saltBytes = new Uint8Array(16);
+  window.crypto.getRandomValues(saltBytes);
+  const hash = await deriveHash(secret, saltBytes, PBKDF2_ITERATIONS);
+  return {
+    algorithm: 'PBKDF2-SHA256',
+    iterations: PBKDF2_ITERATIONS,
+    salt: bytesToBase64(saltBytes),
+    hash,
+  };
+}
+
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function verifySecret(secret, record) {
+  if (!record || record.algorithm !== 'PBKDF2-SHA256') return false;
+  if (!Number.isInteger(record.iterations) || record.iterations < 100000 || record.iterations > 1000000) return false;
+  if (typeof record.salt !== 'string' || typeof record.hash !== 'string') return false;
+  try {
+    const computed = await deriveHash(secret, base64ToBytes(record.salt), record.iterations);
+    return safeEqual(computed, record.hash);
+  } catch (error) {
+    return false;
+  }
+}
+
+function normalizeRecoveryCode(value) {
+  return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function generateRecoveryCode() {
+  ensureCrypto();
+  const bytes = new Uint8Array(16);
+  window.crypto.getRandomValues(bytes);
+  let raw = '';
+  for (let i = 0; i < bytes.length; i += 1) raw += RECOVERY_ALPHABET[bytes[i] % RECOVERY_ALPHABET.length];
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}`;
+}
+
+function accountApiPath(nickname) {
+  return `/contents/${encodeURIComponent(ACCOUNT_DIR)}/${encodeURIComponent(nickname + '.json')}`;
+}
+
+async function fetchAccount(nickname) {
+  try {
+    const data = await githubJson(accountApiPath(nickname), { method: 'GET' });
+    if (!data || !data.content) return null;
+    const account = JSON.parse(decodeBase64Utf8(data.content));
+    if (!account || typeof account.nickname !== 'string' || typeof account.relation !== 'string') return null;
+    return { account, sha: data.sha || null };
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
+}
+
+async function putAccount(account, sha, message) {
+  const body = {
+    message,
+    content: encodeBase64Utf8(`${JSON.stringify(account, null, 2)}\n`),
+    branch: 'main',
+  };
+  if (sha) body.sha = sha;
+  return githubJson(accountApiPath(account.nickname), {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+}
+
+function showRecoveryOverlay(code) {
+  recoveryCodeValue = code;
+  els.recoveryCode.textContent = code;
+  els.recoveryOverlay.classList.remove('hidden');
+}
+
+function hideRecoveryOverlay() {
+  els.recoveryOverlay.classList.add('hidden');
+  recoveryCodeValue = '';
+}
+
+async function copyRecoveryCode() {
+  if (!recoveryCodeValue) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(recoveryCodeValue);
+    } else {
+      const input = document.createElement('textarea');
+      input.value = recoveryCodeValue;
+      input.setAttribute('readonly', '');
+      input.style.position = 'fixed';
+      input.style.opacity = '0';
+      document.body.appendChild(input);
+      input.select();
+      document.execCommand('copy');
+      document.body.removeChild(input);
+    }
+    showToast('恢复码已复制', 'ok');
+  } catch (error) {
+    showToast('复制失败，请手动抄写', 'warn');
+  }
+}
+
+async function handleLogin() {
+  const nickname = normalizeNickname(els.loginNickname.value);
+  const password = els.loginPassword.value;
+  if (!nickname || !password) {
+    authMessage('请输入昵称和密码', 'error');
+    return;
+  }
+  setButtonBusy(els.loginBtn, true, '登录中…');
+  authMessage('正在验证账号…', '');
+  try {
+    const found = await fetchAccount(nickname);
+    if (!found) {
+      authMessage('昵称或密码错误', 'error');
+      return;
+    }
+    const ok = await verifySecret(password, found.account.password);
+    if (!ok) {
+      authMessage('昵称或密码错误', 'error');
+      return;
+    }
+    session = { nickname: found.account.nickname, relation: found.account.relation };
+    saveSession();
+    els.loginPassword.value = '';
+    settingsOpen = false;
+    setAuthMode('login');
+    refreshView();
+    setStatus(`欢迎回来，${session.nickname}`, 'ok');
+    showToast('登录成功', 'ok');
+    try { els.noteInput.focus({ preventScroll: true }); } catch (error) { /* Optional. */ }
+  } catch (error) {
+    authMessage(describeAuthError(error), 'error');
+  } finally {
+    setButtonBusy(els.loginBtn, false, '');
+  }
+}
+
+async function handleRegister() {
+  const nickname = normalizeNickname(els.registerNickname.value);
+  const nicknameError = validateNickname(nickname);
+  if (nicknameError) {
+    authMessage(nicknameError, 'error');
+    return;
+  }
+  const relation = els.registerRelation.value;
+  if (!relation) {
+    authMessage('请选择你与孙哲皓的关系', 'error');
+    return;
+  }
+  const password = els.registerPassword.value;
+  const confirm = els.registerConfirm.value;
+  if (password.length < PASSWORD_MIN) {
+    authMessage(`密码至少需要 ${PASSWORD_MIN} 位`, 'error');
+    return;
+  }
+  if (password !== confirm) {
+    authMessage('两次输入的密码不一致', 'error');
+    return;
+  }
+
+  setButtonBusy(els.registerBtn, true, '注册中…');
+  authMessage('正在创建账号…', '');
+  try {
+    const existing = await fetchAccount(nickname);
+    if (existing) {
+      authMessage('这个昵称已经注册过了，请换一个或直接登录', 'error');
+      return;
+    }
+    const recoveryCode = generateRecoveryCode();
+    const now = new Date().toISOString();
+    const account = {
+      nickname,
+      relation,
+      password: await hashSecret(password),
+      recovery: await hashSecret(normalizeRecoveryCode(recoveryCode)),
+      created_at: now,
+      updated_at: now,
+    };
+    const stamp = beijingParts(new Date());
+    await putAccount(account, null, `账号 ${stamp.date} ${stamp.time} +08:00: 创建 ${nickname}`);
+    session = { nickname, relation };
+    saveSession();
+    els.registerPassword.value = '';
+    els.registerConfirm.value = '';
+    settingsOpen = false;
+    refreshView();
+    setStatus(`账号创建成功，欢迎 ${nickname}`, 'ok');
+    showRecoveryOverlay(recoveryCode);
+  } catch (error) {
+    if (error && (error.status === 409 || error.status === 422)) {
+      authMessage('这个昵称可能已被注册，请换一个或直接登录', 'error');
+    } else {
+      authMessage(describeAuthError(error), 'error');
+    }
+  } finally {
+    setButtonBusy(els.registerBtn, false, '');
+  }
+}
+
+async function handleResetPassword() {
+  const nickname = normalizeNickname(els.resetNickname.value);
+  const code = els.resetCode.value;
+  const password = els.resetPassword.value;
+  const confirm = els.resetConfirm.value;
+  if (!nickname) {
+    authMessage('请输入昵称', 'error');
+    return;
+  }
+  if (!normalizeRecoveryCode(code)) {
+    authMessage('请输入恢复码', 'error');
+    return;
+  }
+  if (password.length < PASSWORD_MIN) {
+    authMessage(`新密码至少需要 ${PASSWORD_MIN} 位`, 'error');
+    return;
+  }
+  if (password !== confirm) {
+    authMessage('两次输入的新密码不一致', 'error');
+    return;
+  }
+
+  setButtonBusy(els.resetBtn, true, '重置中…');
+  authMessage('正在验证恢复码…', '');
+  try {
+    const found = await fetchAccount(nickname);
+    if (!found) {
+      authMessage('账号不存在，请检查昵称', 'error');
+      return;
+    }
+    const ok = await verifySecret(normalizeRecoveryCode(code), found.account.recovery);
+    if (!ok) {
+      authMessage('恢复码不正确', 'error');
+      return;
+    }
+    const newRecoveryCode = generateRecoveryCode();
+    const now = new Date().toISOString();
+    const updated = Object.assign({}, found.account, {
+      password: await hashSecret(password),
+      recovery: await hashSecret(normalizeRecoveryCode(newRecoveryCode)),
+      updated_at: now,
+    });
+    const stamp = beijingParts(new Date());
+    await putAccount(updated, found.sha, `账号 ${stamp.date} ${stamp.time} +08:00: 重置密码 ${nickname}`);
+    session = { nickname: updated.nickname, relation: updated.relation };
+    saveSession();
+    els.resetCode.value = '';
+    els.resetPassword.value = '';
+    els.resetConfirm.value = '';
+    settingsOpen = false;
+    refreshView();
+    setStatus('密码已重置，请保存新的恢复码', 'ok');
+    showRecoveryOverlay(newRecoveryCode);
+  } catch (error) {
+    authMessage(describeAuthError(error), 'error');
+  } finally {
+    setButtonBusy(els.resetBtn, false, '');
+  }
+}
+
+function logout() {
+  if (!window.confirm('确定退出登录吗？')) return;
+  session = null;
+  removeLocal(SESSION_KEY);
+  settingsOpen = false;
+  const last = readLocal(LAST_NICKNAME_KEY);
+  if (last) {
+    els.loginNickname.value = last;
+    setAuthMode('login');
+  } else {
+    setAuthMode('register');
+  }
+  refreshView();
+  setStatus('已退出登录，请重新登录', 'idle');
+  showToast('已退出登录', 'ok');
+}
+
 async function verifyAndSaveToken() {
   if (isVerifying) return;
   const value = els.tokenInput.value.trim();
@@ -549,11 +752,20 @@ async function verifyAndSaveToken() {
       token = value;
       writeLocal(TOKEN_KEY, value);
       openSetup(false);
-      setStatus('Token 已保存，可以开始记录了', 'ok');
-      showToast('Token 验证成功并已保存', 'ok');
-      if (profile) {
-        await pushProfileToCloud(profile);
+      if (!session) {
+        const last = readLocal(LAST_NICKNAME_KEY);
+        if (last) {
+          els.loginNickname.value = last;
+          els.resetNickname.value = last;
+          setAuthMode('login');
+        } else {
+          setAuthMode('register');
+        }
+        setStatus('Token 已保存，请登录或注册账号', 'ok');
+      } else {
+        setStatus('Token 已保存，可以开始记录了', 'ok');
       }
+      showToast('Token 验证成功并已保存', 'ok');
     } else if (response.status === 401) {
       showToast('Token 无效或已过期', 'error');
     } else if (response.status === 404) {
@@ -593,16 +805,10 @@ function pad2(num) {
 
 function beijingParts(date) {
   const shifted = new Date(date.getTime() + 8 * 60 * 60 * 1000);
-  const year = shifted.getUTCFullYear();
-  const month = pad2(shifted.getUTCMonth() + 1);
-  const day = pad2(shifted.getUTCDate());
-  const hour = pad2(shifted.getUTCHours());
-  const minute = pad2(shifted.getUTCMinutes());
-  const second = pad2(shifted.getUTCSeconds());
   return {
-    date: `${year}-${month}-${day}`,
-    time: `${hour}:${minute}`,
-    compactTime: `${hour}${minute}${second}`,
+    date: `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}`,
+    time: `${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}`,
+    compactTime: `${pad2(shifted.getUTCHours())}${pad2(shifted.getUTCMinutes())}${pad2(shifted.getUTCSeconds())}`,
   };
 }
 
@@ -745,9 +951,9 @@ async function uploadFileToGitHub(file, path, message) {
 
 async function handleFiles(files) {
   if (!files || !files.length || isUploading) return;
-  if (!profile) {
-    openProfileEditor(true);
-    showToast('请先填写个人资料', 'warn');
+  if (!session) {
+    refreshView();
+    showToast('请先登录或注册账号', 'warn');
     return;
   }
   if (!token) {
@@ -825,6 +1031,27 @@ async function handleFiles(files) {
   }
 }
 
+els.authTabLogin.addEventListener('click', () => setAuthMode('login'));
+els.authTabRegister.addEventListener('click', () => setAuthMode('register'));
+els.forgotPasswordBtn.addEventListener('click', () => {
+  els.resetNickname.value = normalizeNickname(els.loginNickname.value) || readLocal(LAST_NICKNAME_KEY);
+  els.resetCode.value = '';
+  els.resetPassword.value = '';
+  els.resetConfirm.value = '';
+  setAuthMode('reset');
+});
+els.backToLoginBtn.addEventListener('click', () => setAuthMode('login'));
+els.loginBtn.addEventListener('click', handleLogin);
+els.registerBtn.addEventListener('click', handleRegister);
+els.resetBtn.addEventListener('click', handleResetPassword);
+els.logoutBtn.addEventListener('click', logout);
+els.copyRecoveryBtn.addEventListener('click', copyRecoveryCode);
+els.recoveryDoneBtn.addEventListener('click', () => {
+  hideRecoveryOverlay();
+  setStatus('准备好了，点下面输入框开始', 'ok');
+  try { els.noteInput.focus({ preventScroll: true }); } catch (error) { /* Optional. */ }
+});
+
 els.noteInput.addEventListener('input', () => {
   saveDraft();
   if (isComposing) return;
@@ -850,9 +1077,9 @@ els.saveBtn.addEventListener('click', () => {
 
 els.clearBtn.addEventListener('click', clearNote);
 els.uploadBtn.addEventListener('click', () => {
-  if (!profile) {
-    openProfileEditor(true);
-    showToast('请先填写个人资料', 'warn');
+  if (!session) {
+    refreshView();
+    showToast('请先登录或注册账号', 'warn');
     return;
   }
   if (!token) {
@@ -867,13 +1094,16 @@ els.fileInput.addEventListener('change', () => {
   els.fileInput.value = '';
   handleFiles(files);
 });
-els.settingsBtn.addEventListener('click', () => openSetup(!settingsOpen));
+els.profileBtn.addEventListener('click', () => openSetup(true));
+els.settingsBtn.addEventListener('click', () => {
+  if (!token) {
+    openSetup(true);
+  } else {
+    openSetup(!settingsOpen);
+  }
+});
 els.saveTokenBtn.addEventListener('click', verifyAndSaveToken);
 els.clearTokenBtn.addEventListener('click', clearToken);
-els.profileBtn.addEventListener('click', () => openProfileEditor(true));
-els.saveProfileBtn.addEventListener('click', saveProfile);
-els.cancelProfileBtn.addEventListener('click', () => openProfileEditor(false));
-els.relationSelect.addEventListener('change', updateRelationOtherVisibility);
 
 els.tokenInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') {
@@ -892,31 +1122,7 @@ document.addEventListener('visibilitychange', () => {
 
 function init() {
   token = readLocal(TOKEN_KEY);
-  deviceId = readLocal(DEVICE_KEY) || makeDeviceId();
-  writeLocal(DEVICE_KEY, deviceId);
-
-  const storedProfile = readJsonLocal(PROFILE_KEY);
-  if (
-    storedProfile &&
-    typeof storedProfile.nickname === 'string' &&
-    storedProfile.nickname.trim() &&
-    typeof storedProfile.gender === 'string' &&
-    storedProfile.gender &&
-    typeof storedProfile.relation === 'string' &&
-    storedProfile.relation
-  ) {
-    profile = storedProfile;
-    if (profile.device_id) {
-      deviceId = profile.device_id;
-      writeLocal(DEVICE_KEY, deviceId);
-    } else {
-      profile.device_id = deviceId;
-      writeJsonLocal(PROFILE_KEY, profile);
-    }
-  } else {
-    profile = null;
-  }
-
+  session = loadSession();
   updateDateLabel();
 
   const draft = readLocal(DRAFT_KEY);
@@ -925,42 +1131,23 @@ function init() {
     els.lastSaved.textContent = '已恢复上次没保存的内容';
   }
 
-  isProfileEditing = !profile;
+  const lastNickname = readLocal(LAST_NICKNAME_KEY);
+  if (lastNickname) {
+    els.loginNickname.value = lastNickname;
+    els.resetNickname.value = lastNickname;
+  }
+  setAuthMode(lastNickname ? 'login' : 'register');
+
   settingsOpen = !token;
-  setProfileFormFromProfile(profile);
+  openSetup(settingsOpen);
   refreshView();
 
-  if (!profile) {
-    setStatus('先填写昵称、性别和关系，开始使用', 'idle');
-  } else if (!token) {
-    setStatus('还没有设置 Token，请粘贴孙哲皓提供的 Token', 'warn');
+  if (!token) {
+    setStatus('请先粘贴孙哲皓提供的家庭共用 Token', 'warn');
+  } else if (!session) {
+    setStatus('请登录或注册账号', 'idle');
   } else {
     setStatus('准备好了，点下面输入框开始', 'idle');
-  }
-
-  if (!profile && token) {
-    fetchCloudProfile()
-      .then((cloudProfile) => {
-        if (!cloudProfile) return;
-        profile = cloudProfile;
-        deviceId = cloudProfile.device_id;
-        writeLocal(DEVICE_KEY, deviceId);
-        writeJsonLocal(PROFILE_KEY, profile);
-        isProfileEditing = false;
-        refreshView();
-        setStatus('已从云端恢复资料，可以开始记录了', 'ok');
-        showToast('已从云端恢复资料', 'ok');
-      })
-      .catch((error) => {
-        console.error('Profile restore failed:', error);
-      });
-  }
-
-  if (profile && token && readLocal(PROFILE_DIRTY_KEY) === '1') {
-    pushProfileToCloud(profile).catch(() => {});
-  }
-
-  if (profile && !isProfileEditing) {
     try {
       els.noteInput.focus({ preventScroll: true });
     } catch (error) {
