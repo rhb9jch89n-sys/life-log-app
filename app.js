@@ -60,6 +60,9 @@ const els = {
   summaryBtn: document.getElementById('summaryBtn'),
   recordBtn: document.getElementById('recordBtn'),
   recordTimer: document.getElementById('recordTimer'),
+  recordPanel: document.getElementById('recordPanel'),
+  recordState: document.getElementById('recordState'),
+  recordWave: document.getElementById('recordWave'),
   statusBar: document.getElementById('statusBar'),
   lastSaved: document.getElementById('lastSaved'),
   dateLabel: document.getElementById('dateLabel'),
@@ -90,6 +93,10 @@ let recordedChunks = [];
 let recordedBytes = 0;
 let recordTimerInterval = null;
 let recordStartedAt = 0;
+let audioContext = null;
+let analyser = null;
+let waveData = null;
+let waveAnimation = null;
 let toastTimer = null;
 let recoveryCodeValue = '';
 
@@ -214,6 +221,7 @@ function refreshView() {
   els.profileChipText.textContent = session ? `${session.nickname}（${session.relation}）` : '';
   els.accountBox.classList.toggle('hidden', !session);
   els.accountSummary.textContent = session ? `${session.nickname}（${session.relation}）` : '';
+  if (typeof drawIdleWave === 'function' && !isRecording) setTimeout(drawIdleWave, 80);
 }
 
 function openSetup(show) {
@@ -1123,7 +1131,154 @@ function formatRecordDuration(seconds) {
   return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
+function drawWaveBar(ctx, x, y, width, height, radius) {
+  const r = Math.min(radius, width / 2, height / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + width, y, x + width, y + height, r);
+  ctx.arcTo(x + width, y + height, x, y + height, r);
+  ctx.arcTo(x, y + height, x, y, r);
+  ctx.arcTo(x, y, x + width, y, r);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawIdleWave() {
+  const canvas = els.recordWave;
+  if (!canvas || isRecording) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const width = Math.max(1, Math.round(rect.width * dpr));
+  const height = Math.max(1, Math.round(rect.height * dpr));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, width, height);
+  const bars = Math.max(20, Math.min(48, Math.floor(width / (9 * dpr))));
+  const gap = 5 * dpr;
+  const barWidth = Math.max(2 * dpr, (width - gap * (bars - 1)) / bars);
+  const center = height / 2;
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--muted').trim() || '#7ca39b';
+  ctx.globalAlpha = 0.35;
+  for (let i = 0; i < bars; i += 1) {
+    const t = bars > 1 ? i / (bars - 1) : 0.5;
+    const envelope = Math.sin(Math.PI * t);
+    const wave = 0.5 + 0.5 * Math.sin(i * 0.85);
+    const barHeight = height * (0.08 + 0.18 * envelope + 0.08 * envelope * wave);
+    const x = i * (barWidth + gap);
+    drawWaveBar(ctx, x, center - barHeight / 2, barWidth, barHeight, barWidth / 2);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawLiveWaveFrame() {
+  const canvas = els.recordWave;
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const width = Math.max(1, Math.round(rect.width * dpr));
+  const height = Math.max(1, Math.round(rect.height * dpr));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, width, height);
+  const bars = Math.max(20, Math.min(48, Math.floor(width / (9 * dpr))));
+  const gap = 5 * dpr;
+  const barWidth = Math.max(2 * dpr, (width - gap * (bars - 1)) / bars);
+  const center = height / 2;
+  const gradient = ctx.createLinearGradient(0, 0, width, 0);
+  gradient.addColorStop(0, '#128b81');
+  gradient.addColorStop(0.55, '#0f766e');
+  gradient.addColorStop(1, '#c24136');
+  ctx.fillStyle = gradient;
+  ctx.globalAlpha = 0.92;
+  let values = null;
+  if (analyser && waveData) {
+    try {
+      analyser.getByteFrequencyData(waveData);
+      values = waveData;
+    } catch (error) { values = null; }
+  }
+  for (let i = 0; i < bars; i += 1) {
+    let amplitude = 0.12 + 0.10 * (0.5 + 0.5 * Math.sin(i * 0.7 + Date.now() / 260));
+    if (values && values.length) {
+      const start = Math.floor((i / bars) * values.length * 0.7);
+      const end = Math.max(start + 1, Math.floor(((i + 1) / bars) * values.length * 0.7));
+      let sum = 0;
+      let count = 0;
+      for (let j = start; j < end && j < values.length; j += 1) {
+        sum += values[j];
+        count += 1;
+      }
+      if (count) amplitude = Math.pow((sum / count) / 255, 0.72);
+    }
+    const barHeight = Math.max(4 * dpr, height * (0.08 + 0.84 * amplitude));
+    const x = i * (barWidth + gap);
+    drawWaveBar(ctx, x, center - barHeight / 2, barWidth, barHeight, barWidth / 2);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawLiveWave() {
+  if (!isRecording) {
+    waveAnimation = null;
+    return;
+  }
+  drawLiveWaveFrame();
+  waveAnimation = requestAnimationFrame(drawLiveWave);
+}
+
+async function startWaveVisualizer(stream) {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) {
+    if (waveAnimation) cancelAnimationFrame(waveAnimation);
+    waveAnimation = requestAnimationFrame(drawLiveWave);
+    return;
+  }
+  try {
+    audioContext = new AudioCtx();
+    if (audioContext.state === 'suspended') {
+      try { await audioContext.resume(); } catch (error) { /* ignore */ }
+    }
+    const source = audioContext.createMediaStreamSource(stream);
+    analyser = audioContext.createAnalyser();
+    analyser.fftSize = 128;
+    analyser.smoothingTimeConstant = 0.78;
+    source.connect(analyser);
+    waveData = new Uint8Array(analyser.frequencyBinCount);
+  } catch (error) {
+    audioContext = null;
+    analyser = null;
+    waveData = null;
+  }
+  if (waveAnimation) cancelAnimationFrame(waveAnimation);
+  waveAnimation = requestAnimationFrame(drawLiveWave);
+}
+
+function stopWaveVisualizer() {
+  if (waveAnimation) {
+    cancelAnimationFrame(waveAnimation);
+    waveAnimation = null;
+  }
+  analyser = null;
+  waveData = null;
+  if (audioContext) {
+    try { audioContext.close(); } catch (error) { /* ignore */ }
+    audioContext = null;
+  }
+  drawIdleWave();
+}
+
 function stopMediaTracks() {
+  stopWaveVisualizer();
   if (recordTimerInterval) {
     clearInterval(recordTimerInterval);
     recordTimerInterval = null;
@@ -1136,9 +1291,9 @@ function stopMediaTracks() {
 
 function setRecordingUI(recording) {
   els.recordBtn.textContent = recording ? '停止录音' : '开始录音';
-  const row = els.recordBtn.closest('.record-row');
-  if (row) row.classList.toggle('recording', recording);
-  if (!recording) els.recordTimer.textContent = '';
+  if (els.recordPanel) els.recordPanel.classList.toggle('recording', recording);
+  if (els.recordState) els.recordState.textContent = recording ? '正在录音…' : '用麦克风直接录语音';
+  if (!recording) els.recordTimer.textContent = '00:00';
 }
 
 function updateRecordTimer() {
@@ -1212,6 +1367,7 @@ async function startRecording() {
   updateRecordTimer();
   recordTimerInterval = setInterval(updateRecordTimer, 500);
   mediaRecorder.start();
+  startWaveVisualizer(mediaStream);
   setStatus('正在录音…', 'pending');
 }
 
