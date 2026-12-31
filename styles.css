@@ -266,6 +266,21 @@ code {
   color: var(--primary-strong);
   border-color: var(--line);
 }
+.btn.secondary {
+  width: 100%;
+  background: #eef6ff;
+  color: #17527f;
+  border-color: #cfe2f5;
+}
+.btn.secondary:active { background: #e1efff; }
+
+.upload-row {
+  margin-top: 10px;
+}
+
+.upload-hint {
+  margin-top: 8px;
+}
 
 .last-saved {
   min-height: 18px;
@@ -354,6 +369,8 @@ code {
   .token-input, .note-input { background: #0f2421; }
   .note-input:focus { background: #102823; }
   .btn.ghost { background: #17332e; }
+  .btn.secondary { background: #142f45; color: #a9d6ff; border-color: #274766; }
+  .btn.secondary:active { background: #1a3a54; }
   .help-card { background: rgba(19, 43, 39, 0.6); }
   .status.idle { background: #17302c; }
 }

@@ -7,6 +7,7 @@
 - Token 由用户在手机页面上填写，只保存在该手机浏览器的 `localStorage`
 - 发送方式：调用 GitHub `repository_dispatch`（事件类型 `life-log`）
 - 云端由 `rhb9jch89n-sys/obsidian-vault` 仓库里的 GitHub Actions 追加到 `生活记录/YYYY-MM-DD-生活记录.md`
+- 支持从手机选择照片、PDF、录音等文件上传到仓库的 `附件/`（单个文件不超过 20MB，使用 Git Data API 创建 blob/tree/commit 并更新 `main`），上传成功后自动把 Obsidian 链接插入输入框
 
 ## 手机使用
 

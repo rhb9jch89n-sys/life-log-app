@@ -6,6 +6,7 @@ const DISPATCH_URL = `${API_BASE}/repos/${REPO}/dispatches`;
 const TOKEN_KEY = 'lifeLogToken';
 const DRAFT_KEY = 'lifeLogDraft';
 const AUTO_DELAY_MS = 5000;
+const MAX_FILE_SIZE = 20 * 1024 * 1024;
 
 const els = {
   setupCard: document.getElementById('setupCard'),
@@ -17,6 +18,8 @@ const els = {
   noteInput: document.getElementById('noteInput'),
   saveBtn: document.getElementById('saveBtn'),
   clearBtn: document.getElementById('clearBtn'),
+  uploadBtn: document.getElementById('uploadBtn'),
+  fileInput: document.getElementById('fileInput'),
   statusBar: document.getElementById('statusBar'),
   lastSaved: document.getElementById('lastSaved'),
   dateLabel: document.getElementById('dateLabel'),
@@ -30,6 +33,7 @@ let autoDeadline = 0;
 let isComposing = false;
 let isSubmitting = false;
 let isVerifying = false;
+let isUploading = false;
 let settingsOpen = false;
 let toastTimer = null;
 
@@ -131,7 +135,7 @@ function updateCountdown() {
 
 function scheduleAutoSave() {
   clearAutoTimers();
-  if (isComposing || isSubmitting || isVerifying) return;
+  if (isComposing || isSubmitting || isVerifying || isUploading) return;
 
   const value = els.noteInput.value;
   if (!value.trim()) {
@@ -154,7 +158,7 @@ function scheduleAutoSave() {
 
 async function submitNote(reason) {
   clearAutoTimers();
-  if (isSubmitting || isVerifying) return;
+  if (isSubmitting || isVerifying || isUploading) return;
 
   const text = els.noteInput.value;
   if (!text.trim()) {
@@ -299,6 +303,239 @@ function clearNote() {
   setStatus('已清空输入框', 'idle');
 }
 
+function pad2(num) {
+  return String(num).padStart(2, '0');
+}
+
+function beijingParts(date) {
+  const shifted = new Date(date.getTime() + 8 * 60 * 60 * 1000);
+  const year = shifted.getUTCFullYear();
+  const month = pad2(shifted.getUTCMonth() + 1);
+  const day = pad2(shifted.getUTCDate());
+  const hour = pad2(shifted.getUTCHours());
+  const minute = pad2(shifted.getUTCMinutes());
+  const second = pad2(shifted.getUTCSeconds());
+  return {
+    date: `${year}-${month}-${day}`,
+    time: `${hour}:${minute}`,
+    compactTime: `${hour}${minute}${second}`,
+  };
+}
+
+function sanitizeFileName(name) {
+  let clean = String(name || 'file')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .replace(/^\.+/, '')
+    .trim();
+  if (!clean) clean = 'file';
+  if (clean.length > 100) {
+    const dot = clean.lastIndexOf('.');
+    if (dot > 0 && clean.length - dot <= 12) {
+      clean = clean.slice(0, 100 - (clean.length - dot)) + clean.slice(dot);
+    } else {
+      clean = clean.slice(0, 100);
+    }
+  }
+  return clean;
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : '');
+    };
+    reader.onerror = () => reject(new Error('读取文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function githubHeaders() {
+  return {
+    'Authorization': `Bearer ${token}`,
+    'Accept': 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'Content-Type': 'application/json',
+  };
+}
+
+async function githubJson(path, options) {
+  const opts = options || {};
+  const response = await fetch(`${API_BASE}/repos/${REPO}${path}`, {
+    method: opts.method || 'GET',
+    headers: githubHeaders(),
+    body: opts.body,
+  });
+
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const data = await response.json();
+      detail = data && data.message ? data.message : '';
+    } catch (error) {
+      // Non-JSON error response.
+    }
+    const err = new Error(detail || `GitHub API ${response.status}`);
+    err.status = response.status;
+    throw err;
+  }
+  const raw = await response.text();
+  return raw ? JSON.parse(raw) : null;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function uploadFileToGitHub(file, path, message) {
+  const base64 = await readFileAsBase64(file);
+  if (!base64) throw new Error('读取文件失败或文件为空');
+
+  const blob = await githubJson('/git/blobs', {
+    method: 'POST',
+    body: JSON.stringify({ content: base64, encoding: 'base64' }),
+  });
+
+  let lastError = null;
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    try {
+      const ref = await githubJson('/git/ref/heads/main');
+      const commitSha = ref && ref.object ? ref.object.sha : '';
+      if (!commitSha) throw new Error('无法读取 main 分支');
+
+      const commit = await githubJson(`/git/commits/${commitSha}`);
+      const treeSha = commit && commit.tree ? commit.tree.sha : '';
+      if (!treeSha) throw new Error('无法读取当前目录树');
+
+      const newTree = await githubJson('/git/trees', {
+        method: 'POST',
+        body: JSON.stringify({
+          base_tree: treeSha,
+          tree: [{ path, mode: '100644', type: 'blob', sha: blob.sha }],
+        }),
+      });
+
+      const newCommit = await githubJson('/git/commits', {
+        method: 'POST',
+        body: JSON.stringify({
+          message,
+          tree: newTree.sha,
+          parents: [commitSha],
+        }),
+      });
+
+      const update = await fetch(`${API_BASE}/repos/${REPO}/git/refs/heads/main`, {
+        method: 'PATCH',
+        headers: githubHeaders(),
+        body: JSON.stringify({ sha: newCommit.sha, force: false }),
+      });
+
+      if (update.ok) return newCommit.sha;
+
+      if (update.status === 409 || update.status === 422) {
+        lastError = new Error('仓库刚有新提交，正在重试');
+        await sleep(350 * attempt);
+        continue;
+      }
+
+      let detail = '';
+      try {
+        const data = await update.json();
+        detail = data && data.message ? data.message : '';
+      } catch (error) {
+        // Non-JSON error response.
+      }
+      const err = new Error(detail || `更新分支失败（${update.status}）`);
+      err.status = update.status;
+      throw err;
+    } catch (error) {
+      lastError = error;
+      if ([401, 403, 404].includes(error.status)) throw error;
+      await sleep(350 * attempt);
+    }
+  }
+  throw lastError || new Error('上传失败');
+}
+
+async function handleFiles(files) {
+  if (!files || !files.length || isUploading) return;
+  if (!token) {
+    openSetup(true);
+    showToast('请先设置 GitHub Token', 'warn');
+    return;
+  }
+
+  isUploading = true;
+  clearAutoTimers();
+  els.uploadBtn.disabled = true;
+  els.saveBtn.disabled = true;
+  els.uploadBtn.textContent = '上传中…';
+
+  const links = [];
+  const failed = [];
+
+  try {
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      if (!file || file.size === 0) {
+        showToast(`${file ? file.name : '文件'} 是空文件，已跳过`, 'warn');
+        continue;
+      }
+      if (file.size > MAX_FILE_SIZE) {
+        failed.push(`${file.name}（超过20MB）`);
+        continue;
+      }
+
+      setStatus(`正在上传 ${i + 1}/${files.length}：${file.name}…`, 'pending');
+      try {
+        const now = new Date();
+        const stamp = beijingParts(now);
+        const safeName = sanitizeFileName(file.name);
+        const newName = `${stamp.date}-${stamp.compactTime}-${i + 1}-${safeName}`;
+        const path = `附件/${newName}`;
+        const message = `语音记录 ${stamp.date} ${stamp.time} +08:00: 上传附件 ${newName}`;
+        await uploadFileToGitHub(file, path, message);
+
+        const embeddable =
+          (file.type && (file.type.startsWith('image/') || file.type.startsWith('audio/') || file.type.startsWith('video/') || file.type === 'application/pdf')) ||
+          /\.(png|jpe?g|gif|webp|heic|heif|pdf|mp3|m4a|wav|aac|mp4|mov)$/i.test(file.name);
+        links.push(embeddable ? `![[附件/${newName}]]` : `[[附件/${newName}]]`);
+        showToast(`已上传：${file.name}`, 'ok');
+      } catch (error) {
+        console.error(error);
+        failed.push(`${file.name}（${error.message || '上传失败'}）`);
+      }
+    }
+
+    if (links.length) {
+      const current = els.noteInput.value;
+      const addition = links.join('\n');
+      els.noteInput.value = current ? `${current.replace(/\s*$/, '')}\n\n${addition}` : addition;
+      saveDraft();
+    }
+
+    if (failed.length) {
+      setStatus(
+        `已上传 ${links.length} 个，失败 ${failed.length} 个：${failed.join('、')}；可重试`,
+        'error'
+      );
+    } else if (links.length) {
+      setStatus(`已上传 ${links.length} 个文件，链接已插入，停止输入 5 秒后自动保存`, 'ok');
+    }
+  } finally {
+    isUploading = false;
+    els.uploadBtn.disabled = false;
+    els.saveBtn.disabled = false;
+    els.uploadBtn.textContent = '上传文件 / 图片';
+  }
+
+  if (links.length) {
+    scheduleAutoSave();
+  }
+}
+
 els.noteInput.addEventListener('input', () => {
   saveDraft();
   if (isComposing) return;
@@ -323,6 +560,19 @@ els.saveBtn.addEventListener('click', () => {
 });
 
 els.clearBtn.addEventListener('click', clearNote);
+els.uploadBtn.addEventListener('click', () => {
+  if (!token) {
+    openSetup(true);
+    showToast('请先设置 GitHub Token', 'warn');
+    return;
+  }
+  if (!isUploading) els.fileInput.click();
+});
+els.fileInput.addEventListener('change', () => {
+  const files = Array.from(els.fileInput.files || []);
+  els.fileInput.value = '';
+  handleFiles(files);
+});
 els.settingsBtn.addEventListener('click', () => openSetup(!settingsOpen));
 els.saveTokenBtn.addEventListener('click', verifyAndSaveToken);
 els.clearTokenBtn.addEventListener('click', clearToken);

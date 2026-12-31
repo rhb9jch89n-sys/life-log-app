@@ -57,6 +57,11 @@
           <button id="saveBtn" class="btn primary" type="button">立即保存</button>
           <button id="clearBtn" class="btn ghost" type="button">清空</button>
         </div>
+        <div class="upload-row">
+          <button id="uploadBtn" class="btn secondary" type="button">上传文件 / 图片</button>
+          <input id="fileInput" class="sr-only" type="file" multiple tabindex="-1">
+        </div>
+        <p class="hint upload-hint">照片、PDF、录音等会保存到仓库的 <code>附件/</code>，链接会自动插入上面的输入框；单个文件不超过 20MB。</p>
         <p id="lastSaved" class="last-saved"></p>
       </section>
 
@@ -66,6 +71,7 @@
           <li>点一下上面的输入框，键盘会弹出来。</li>
           <li>切到你习惯的输入法，点它的语音按钮说话，文字会进入输入框。</li>
           <li>说完停 5 秒，软件会自动把文字上传到 GitHub 的 <code>生活记录/</code>。</li>
+          <li>要带照片或文件时，点“上传文件 / 图片”，选好后会自动上传到 <code>附件/</code>，并把链接插入输入框。</li>
         </ol>
         <p class="help-note">苹果不允许网页自动切换到第三方输入法或替你按语音键，所以第 1、2 步需要你手动点一下。</p>
       </section>
