@@ -14,6 +14,7 @@
   --warn-bg: #fff6e5;
   --error: #b42318;
   --error-bg: #fef0ef;
+  --wave-active: #ff3b30;
   --pending: #175cd3;
   --pending-bg: #eef4ff;
   --shadow: 0 12px 32px rgba(16, 60, 53, 0.10);
@@ -584,7 +585,7 @@ code {
 .record-wave {
   display: block;
   width: 100%;
-  height: 58px;
+  height: 64px;
   margin-top: 10px;
 }
 
@@ -661,6 +662,7 @@ code {
     --warn: #ffd28a;
     --error-bg: #46201d;
     --error: #ff9d94;
+    --wave-active: #ff453a;
     --pending-bg: #172d4a;
     --pending: #9cc4ff;
   }

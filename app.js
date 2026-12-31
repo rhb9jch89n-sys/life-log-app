@@ -12,6 +12,7 @@ const AUTO_DELAY_MS = 30000;
 const MAX_FILE_SIZE = 75 * 1024 * 1024;
 const PASSWORD_MIN = 8;
 const PBKDF2_ITERATIONS = 210000;
+const WAVE_SAMPLE_MS = 65;
 const RELATION_OPTIONS = ['本人', '爸爸', '妈妈', '哥哥', '姐姐', '弟弟', '妹妹', '朋友', '同学', '其他'];
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -97,6 +98,12 @@ let audioContext = null;
 let analyser = null;
 let waveData = null;
 let waveAnimation = null;
+let waveHistory = [];
+let waveNextSampleAt = 0;
+let waveLevelSum = 0;
+let waveLevelCount = 0;
+let waveSmoothedLevel = 0;
+let waveActiveColor = '#ff3b30';
 let toastTimer = null;
 let recoveryCodeValue = '';
 
@@ -1131,6 +1138,35 @@ function formatRecordDuration(seconds) {
   return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
+function prepareWaveCanvas(canvas) {
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return null;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const width = Math.max(1, Math.round(rect.width * dpr));
+  const height = Math.max(1, Math.round(rect.height * dpr));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  return { ctx, width, height, dpr };
+}
+
+function waveGeometry(dpr) {
+  const barWidth = 3 * dpr;
+  const gap = 3.2 * dpr;
+  return { barWidth, gap, pitch: barWidth + gap, rightPad: 2 * dpr };
+}
+
+function readWaveActiveColor() {
+  try {
+    const value = getComputedStyle(document.documentElement).getPropertyValue('--wave-active').trim();
+    if (value) return value;
+  } catch (error) { /* use fallback */ }
+  return '#ff3b30';
+}
+
 function drawWaveBar(ctx, x, y, width, height, radius) {
   const r = Math.min(radius, width / 2, height / 2);
   ctx.beginPath();
@@ -1143,24 +1179,42 @@ function drawWaveBar(ctx, x, y, width, height, radius) {
   ctx.fill();
 }
 
+function drawScrollingWave(ctx, width, height, dpr, history, phase, color) {
+  if (!history.length) return;
+  const { barWidth, pitch, rightPad } = waveGeometry(dpr);
+  const center = height / 2;
+  const minHeight = Math.max(3 * dpr, height * 0.06);
+  const maxHeight = height * 0.88;
+  ctx.fillStyle = color;
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const ageIndex = history.length - 1 - index;
+    const age = ageIndex + phase;
+    const x = width - rightPad - barWidth - age * pitch;
+    if (x + barWidth < 0) break;
+    if (x > width) continue;
+    const level = Math.max(0, Math.min(1, history[index]));
+    const barHeight = minHeight + (maxHeight - minHeight) * Math.pow(level, 0.85);
+    const leftFade = Math.max(0, Math.min(1, (x + barWidth) / (width * 0.16)));
+    const enterFade = ageIndex === 0 ? Math.min(1, 0.35 + phase * 0.85) : 1;
+    ctx.globalAlpha = 0.94 * leftFade * enterFade;
+    if (ctx.globalAlpha > 0.015) {
+      drawWaveBar(ctx, x, center - barHeight / 2, barWidth, barHeight, barWidth / 2);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
 function drawIdleWave() {
   const canvas = els.recordWave;
   if (!canvas || isRecording) return;
-  const rect = canvas.getBoundingClientRect();
-  if (rect.width < 2 || rect.height < 2) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const width = Math.max(1, Math.round(rect.width * dpr));
-  const height = Math.max(1, Math.round(rect.height * dpr));
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
-  }
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  const prepared = prepareWaveCanvas(canvas);
+  if (!prepared) return;
+  const { ctx, width, height, dpr } = prepared;
   ctx.clearRect(0, 0, width, height);
-  const bars = Math.max(20, Math.min(48, Math.floor(width / (9 * dpr))));
-  const gap = 5 * dpr;
-  const barWidth = Math.max(2 * dpr, (width - gap * (bars - 1)) / bars);
+  const { barWidth, gap, pitch } = waveGeometry(dpr);
+  const bars = Math.max(1, Math.floor(width / pitch));
+  const totalWidth = bars * barWidth + (bars - 1) * gap;
+  const offset = (width - totalWidth) / 2;
   const center = height / 2;
   ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--muted').trim() || '#7ca39b';
   ctx.globalAlpha = 0.35;
@@ -1168,9 +1222,8 @@ function drawIdleWave() {
     const t = bars > 1 ? i / (bars - 1) : 0.5;
     const envelope = Math.sin(Math.PI * t);
     const wave = 0.5 + 0.5 * Math.sin(i * 0.85);
-    const barHeight = height * (0.08 + 0.18 * envelope + 0.08 * envelope * wave);
-    const x = i * (barWidth + gap);
-    drawWaveBar(ctx, x, center - barHeight / 2, barWidth, barHeight, barWidth / 2);
+    const barHeight = height * (0.07 + 0.16 * envelope + 0.08 * envelope * wave);
+    drawWaveBar(ctx, offset + i * pitch, center - barHeight / 2, barWidth, barHeight, barWidth / 2);
   }
   ctx.globalAlpha = 1;
 }
@@ -1178,53 +1231,56 @@ function drawIdleWave() {
 function drawLiveWaveFrame() {
   const canvas = els.recordWave;
   if (!canvas) return;
-  const rect = canvas.getBoundingClientRect();
-  if (rect.width < 2 || rect.height < 2) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const width = Math.max(1, Math.round(rect.width * dpr));
-  const height = Math.max(1, Math.round(rect.height * dpr));
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
-  }
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  const prepared = prepareWaveCanvas(canvas);
+  if (!prepared) return;
+  const { ctx, width, height, dpr } = prepared;
   ctx.clearRect(0, 0, width, height);
-  const bars = Math.max(20, Math.min(48, Math.floor(width / (9 * dpr))));
-  const gap = 5 * dpr;
-  const barWidth = Math.max(2 * dpr, (width - gap * (bars - 1)) / bars);
-  const center = height / 2;
-  const gradient = ctx.createLinearGradient(0, 0, width, 0);
-  gradient.addColorStop(0, '#128b81');
-  gradient.addColorStop(0.55, '#0f766e');
-  gradient.addColorStop(1, '#c24136');
-  ctx.fillStyle = gradient;
-  ctx.globalAlpha = 0.92;
-  let values = null;
+  const now = performance.now();
+  let level = 0;
   if (analyser && waveData) {
     try {
-      analyser.getByteFrequencyData(waveData);
-      values = waveData;
-    } catch (error) { values = null; }
-  }
-  for (let i = 0; i < bars; i += 1) {
-    let amplitude = 0.12 + 0.10 * (0.5 + 0.5 * Math.sin(i * 0.7 + Date.now() / 260));
-    if (values && values.length) {
-      const start = Math.floor((i / bars) * values.length * 0.7);
-      const end = Math.max(start + 1, Math.floor(((i + 1) / bars) * values.length * 0.7));
+      analyser.getByteTimeDomainData(waveData);
       let sum = 0;
-      let count = 0;
-      for (let j = start; j < end && j < values.length; j += 1) {
-        sum += values[j];
-        count += 1;
+      let peak = 0;
+      for (let i = 0; i < waveData.length; i += 1) {
+        const value = Math.abs(waveData[i] - 128) / 128;
+        sum += value * value;
+        if (value > peak) peak = value;
       }
-      if (count) amplitude = Math.pow((sum / count) / 255, 0.72);
+      const rms = Math.sqrt(sum / waveData.length);
+      level = Math.pow(Math.min(1, rms * 4.6 + peak * 0.45), 0.62);
+    } catch (error) {
+      level = 0;
     }
-    const barHeight = Math.max(4 * dpr, height * (0.08 + 0.84 * amplitude));
-    const x = i * (barWidth + gap);
-    drawWaveBar(ctx, x, center - barHeight / 2, barWidth, barHeight, barWidth / 2);
+  } else {
+    level = 0.10 + 0.07 * (0.5 + 0.5 * Math.sin(now / 420));
   }
-  ctx.globalAlpha = 1;
+  if (!waveNextSampleAt) waveNextSampleAt = now;
+  if (now - waveNextSampleAt > WAVE_SAMPLE_MS * 6) {
+    waveHistory = [];
+    waveNextSampleAt = now;
+    waveLevelSum = 0;
+    waveLevelCount = 0;
+    waveSmoothedLevel = 0;
+  }
+  waveLevelSum += level;
+  waveLevelCount += 1;
+  let guard = 0;
+  while (now >= waveNextSampleAt && guard < 8) {
+    const avg = waveLevelCount ? waveLevelSum / waveLevelCount : level;
+    waveSmoothedLevel = waveSmoothedLevel ? waveSmoothedLevel * 0.28 + avg * 0.72 : avg;
+    waveHistory.push(waveSmoothedLevel);
+    waveNextSampleAt += WAVE_SAMPLE_MS;
+    waveLevelSum = 0;
+    waveLevelCount = 0;
+    guard += 1;
+  }
+  const geometry = waveGeometry(dpr);
+  const maxBars = Math.ceil(width / geometry.pitch) + 4;
+  if (waveHistory.length > maxBars) waveHistory.splice(0, waveHistory.length - maxBars);
+  const newestAt = waveNextSampleAt - WAVE_SAMPLE_MS;
+  const phase = Math.max(0, Math.min(1, (now - newestAt) / WAVE_SAMPLE_MS));
+  drawScrollingWave(ctx, width, height, dpr, waveHistory, phase, waveActiveColor);
 }
 
 function drawLiveWave() {
@@ -1237,6 +1293,12 @@ function drawLiveWave() {
 }
 
 async function startWaveVisualizer(stream) {
+  waveHistory = [];
+  waveNextSampleAt = 0;
+  waveLevelSum = 0;
+  waveLevelCount = 0;
+  waveSmoothedLevel = 0;
+  waveActiveColor = readWaveActiveColor();
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) {
     if (waveAnimation) cancelAnimationFrame(waveAnimation);
@@ -1250,10 +1312,10 @@ async function startWaveVisualizer(stream) {
     }
     const source = audioContext.createMediaStreamSource(stream);
     analyser = audioContext.createAnalyser();
-    analyser.fftSize = 128;
+    analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.78;
     source.connect(analyser);
-    waveData = new Uint8Array(analyser.frequencyBinCount);
+    waveData = new Uint8Array(analyser.fftSize);
   } catch (error) {
     audioContext = null;
     analyser = null;
@@ -1270,6 +1332,11 @@ function stopWaveVisualizer() {
   }
   analyser = null;
   waveData = null;
+  waveHistory = [];
+  waveNextSampleAt = 0;
+  waveLevelSum = 0;
+  waveLevelCount = 0;
+  waveSmoothedLevel = 0;
   if (audioContext) {
     try { audioContext.close(); } catch (error) { /* ignore */ }
     audioContext = null;
