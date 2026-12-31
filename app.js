@@ -6,7 +6,7 @@ const DISPATCH_URL = `${API_BASE}/repos/${REPO}/dispatches`;
 const TOKEN_KEY = 'lifeLogToken';
 const DRAFT_KEY = 'lifeLogDraft';
 const AUTO_DELAY_MS = 5000;
-const MAX_FILE_SIZE = 20 * 1024 * 1024;
+const MAX_FILE_SIZE = 75 * 1024 * 1024;
 
 const els = {
   setupCard: document.getElementById('setupCard'),
@@ -484,7 +484,7 @@ async function handleFiles(files) {
         continue;
       }
       if (file.size > MAX_FILE_SIZE) {
-        failed.push(`${file.name}（超过20MB）`);
+        failed.push(`${file.name}（超过75MB）`);
         continue;
       }
 
