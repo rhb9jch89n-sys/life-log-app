@@ -869,6 +869,82 @@ function readFileAsBase64(file) {
   });
 }
 
+function createGitBlobHasher() {
+  let h0 = 0x67452301;
+  let h1 = 0xEFCDAB89;
+  let h2 = 0x98BADCFE;
+  let h3 = 0x10325476;
+  let h4 = 0xC3D2E1F0;
+  let buffer = new Uint8Array(64);
+  let bufferLen = 0;
+  let totalBytes = 0;
+  const rol = (x, n) => ((x << n) | (x >>> (32 - n)));
+  function processBlock(block) {
+    const w = new Int32Array(80);
+    for (let i = 0; i < 16; i += 1) {
+      const j = i * 4;
+      w[i] = (block[j] << 24) | (block[j + 1] << 16) | (block[j + 2] << 8) | block[j + 3];
+    }
+    for (let i = 16; i < 80; i += 1) {
+      w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    }
+    let a = h0; let b = h1; let c = h2; let d = h3; let e = h4;
+    for (let i = 0; i < 80; i += 1) {
+      let f; let k;
+      if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999; }
+      else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+      else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+      else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+      const temp = (rol(a, 5) + f + e + k + w[i]) | 0;
+      e = d; d = c; c = rol(b, 30); b = a; a = temp;
+    }
+    h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0; h4 = (h4 + e) | 0;
+  }
+  function update(bytes) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    totalBytes += view.length;
+    let offset = 0;
+    if (bufferLen > 0) {
+      const take = Math.min(64 - bufferLen, view.length);
+      buffer.set(view.subarray(0, take), bufferLen);
+      bufferLen += take; offset += take;
+      if (bufferLen === 64) { processBlock(buffer); bufferLen = 0; }
+    }
+    while (offset + 64 <= view.length) {
+      processBlock(view.subarray(offset, offset + 64));
+      offset += 64;
+    }
+    if (offset < view.length) {
+      buffer.set(view.subarray(offset), 0);
+      bufferLen = view.length - offset;
+    }
+  }
+  function digestHex() {
+    const bitLen = totalBytes * 8;
+    const padLen = (bufferLen < 56) ? (56 - bufferLen) : (120 - bufferLen);
+    const pad = new Uint8Array(padLen + 8);
+    pad[0] = 0x80;
+    const hi = Math.floor(bitLen / 0x100000000);
+    const lo = bitLen >>> 0;
+    pad[padLen] = (hi >>> 24) & 255; pad[padLen + 1] = (hi >>> 16) & 255; pad[padLen + 2] = (hi >>> 8) & 255; pad[padLen + 3] = hi & 255;
+    pad[padLen + 4] = (lo >>> 24) & 255; pad[padLen + 5] = (lo >>> 16) & 255; pad[padLen + 6] = (lo >>> 8) & 255; pad[padLen + 7] = lo & 255;
+    update(pad);
+    return [h0, h1, h2, h3, h4].map((word) => (word >>> 0).toString(16).padStart(8, '0')).join('');
+  }
+  return { update, digestHex };
+}
+
+async function computeGitBlobSha1(file) {
+  const hasher = createGitBlobHasher();
+  hasher.update(new TextEncoder().encode(`blob ${file.size}\0`));
+  const step = 1024 * 1024;
+  for (let offset = 0; offset < file.size; offset += step) {
+    const buffer = await file.slice(offset, Math.min(file.size, offset + step)).arrayBuffer();
+    hasher.update(new Uint8Array(buffer));
+  }
+  return hasher.digestHex();
+}
+
 function githubHeaders() {
   return {
     'Authorization': `Bearer ${token}`,
@@ -909,11 +985,21 @@ function sleep(ms) {
 async function uploadFileToGitHub(file, path, message) {
   const base64 = await readFileAsBase64(file);
   if (!base64) throw new Error('读取文件失败或文件为空');
+  const padding = base64.endsWith('==') ? 2 : (base64.endsWith('=') ? 1 : 0);
+  if (Math.floor(base64.length * 3 / 4) - padding !== file.size) {
+    throw new Error('文件读取不完整，已取消上传，请重试');
+  }
 
   const blob = await githubJson('/git/blobs', {
     method: 'POST',
     body: JSON.stringify({ content: base64, encoding: 'base64' }),
   });
+  if (!blob || !blob.sha) throw new Error('GitHub 没有返回文件校验值，已取消上传');
+  setStatus(`正在校验完整性：${file.name}…`, 'pending');
+  const expectedSha = await computeGitBlobSha1(file);
+  if (blob.sha !== expectedSha) {
+    throw new Error('完整性校验失败：GitHub 保存的数据与手机读取的文件不一致，已取消保存，请重试上传');
+  }
 
   let lastError = null;
   for (let attempt = 1; attempt <= 4; attempt += 1) {
